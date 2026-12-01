@@ -1,8 +1,8 @@
 {
   "schema": "apex-haul.download/1",
   "file": "apex-haul-overland-v1.0.0.apk",
-  "bytes": 3174845,
-  "sha256": "6460788883b50625681e229ea54b98cd4b0d14bffa01204970c87730520c1925",
+  "bytes": 3174793,
+  "sha256": "f63397c18511d4f3a1bca9b48e08004988b053835efa56c1e8e9eacc1456067c",
   "version": "1.0.0",
   "versionCode": 10036,
   "buildId": "1.0.0-build.36",
@@ -11,7 +11,7 @@
   "signed": true,
   "signing": "ephemeral",
   "signingNote": "Signed with a throwaway key generated in CI: installs normally, but a later build signed with a different key cannot update it in place.",
-  "generatedAt": "2026-12-01T06:27:07.061Z",
+  "generatedAt": "2026-12-01T06:30:52.437Z",
   "mirror": "https://github.com/kennedy-blip/apex-haul/releases/download/overland-v1.0.0/apex-haul-overland-v1.0.0.apk",
   "mirrorSha256": "https://github.com/kennedy-blip/apex-haul/releases/download/overland-v1.0.0/apex-haul-overland-v1.0.0.apk.sha256",
   "release": "https://github.com/kennedy-blip/apex-haul/releases/tag/overland-v1.0.0"
