@@ -747,6 +747,84 @@ await test('the service worker registers from a relative path in production only
   assert(/['"]\.\/sw\.js['"]/.test(main), 'SW must register at ./sw.js')
 })
 
+await test('every asset index.html references actually exists in the build', async () => {
+  // `/manifest.webmanifest` was advertised in index.html from the first commit and
+  // never existed, so the deployed page logged a 404 on every load and Chrome
+  // refused to treat the game as installable. A link tag is a promise; this walks
+  // the promises and checks the files are there.
+  const html = await read(path.join(ROOT, 'dist', 'index.html'))
+  const refs = new Set()
+  for (const m of html.matchAll(/<link[^>]+href=["']([^"']+)["']/g)) {
+    const href = m[1]
+    if (href.startsWith('data:')) continue // inline SVG icons are self-contained
+    if (/^https?:\/\//.test(href)) continue // cross-origin is not ours to ship
+    refs.add(href)
+  }
+  assert(refs.size > 0, 'index.html references nothing local — the walk is not looking at the right file')
+
+  const missing = []
+  for (const href of refs) {
+    const clean = href.replace(/^\.\//, '/').split('#')[0].split('?')[0]
+    const rel = clean.replace(/^\//, '') || 'index.html'
+    try {
+      await fs.access(path.join(ROOT, 'dist', rel))
+    } catch {
+      missing.push(href)
+    }
+  }
+  assert(
+    missing.length === 0,
+    `index.html references files the build does not emit: ${missing.join(', ')}`,
+  )
+})
+
+await test('the web app manifest is installable: real icons at the declared sizes', async () => {
+  // A manifest that names a 192px icon pointing at a 64px file (or a missing one)
+  // makes Chrome drop installability silently — the browser console is the only
+  // place it says so. Check the declarations against the actual PNG headers.
+  const raw = await read(path.join(ROOT, 'dist', 'manifest.webmanifest'))
+  const manifest = JSON.parse(raw)
+
+  assert(manifest.name?.length > 0, 'manifest needs a name')
+  assert(manifest.short_name?.length <= 12 + 1, `short_name too long for a launcher: ${manifest.short_name}`)
+  assert(manifest.start_url, 'manifest needs start_url')
+  assert(manifest.display === 'fullscreen' || manifest.display === 'standalone', 'manifest is not installable')
+  assert(manifest.theme_color && manifest.background_color, 'manifest needs theme/background colours')
+
+  assert(Array.isArray(manifest.icons) && manifest.icons.length >= 2, 'manifest needs at least two icons')
+  const sizes = new Set()
+  let hasMaskable = false
+  for (const icon of manifest.icons) {
+    assert(icon.type === 'image/png', `icon ${icon.src} is not PNG — Chrome ignores SVG-only manifests`)
+    const rel = icon.src.replace(/^\//, '')
+    const buf = await fs.readFile(path.join(ROOT, 'dist', rel))
+    // PNG signature, then IHDR width/height at fixed offsets.
+    assert(buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), `${icon.src} is not a PNG`)
+    const w = buf.readUInt32BE(16)
+    const h = buf.readUInt32BE(20)
+    assert(icon.sizes === `${w}x${h}`, `${icon.src} claims ${icon.sizes} but the file is ${w}x${h}`)
+    sizes.add(w)
+    if (String(icon.purpose ?? '').includes('maskable')) hasMaskable = true
+  }
+  assert(sizes.has(192), 'no 192x192 icon — Chrome requires it to offer install')
+  assert(sizes.has(512), 'no 512x512 icon — Chrome requires it for the splash screen')
+  assert(hasMaskable, 'no maskable icon — Android crops a circle into the artwork')
+})
+
+await test('vercel.json does not enable routing options that break dotted paths', async () => {
+  // `cleanUrls: true` makes Vercel address `foo.json` as `foo`; every path this
+  // app fetches has a dot (sw.js, manifest.webmanifest, download-manifest.json,
+  // *.apk), and the 404 in the console was a symptom of exactly that class of
+  // misconfiguration. The app is a single-page Vite build, so cleanUrls has no
+  // upside here.
+  const raw = await read(path.join(ROOT, 'vercel.json'))
+  const cfg = JSON.parse(raw)
+  assert(cfg.cleanUrls !== true, 'cleanUrls must not be enabled: it breaks /sw.js, /downloads/*.json and *.apk')
+  assert(cfg.outputDirectory === 'dist', 'outputDirectory must stay dist')
+  const regions = cfg.regions ?? []
+  assert(!regions.includes('fra1'), 'fra1 is not available on this plan (402)')
+})
+
 /* --------------------------------------------------------------- summary */
 const total = passed + failures.length
 console.log(`\n${'─'.repeat(58)}`)
