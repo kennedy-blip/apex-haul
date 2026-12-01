@@ -568,6 +568,42 @@ await test('both Java plugins exist and implement the Capacitor contract', async
   assert(/createWaveform/.test(haptic), 'haptics lost the waveform path')
 })
 
+await test('Java plugins only use Capacitor APIs that actually exist', async () => {
+  // `@CapacitorPlugin(requestPermissions = {})` compiled nowhere: the annotation
+  // has no such attribute, and javac only said "cannot find symbol" on the
+  // class line. Read the real annotation source and check every attribute the
+  // plugins pass against the ones it declares.
+  const annotationSrc = await read(
+    path.join(ROOT, 'node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/annotation/CapacitorPlugin.java'),
+  )
+  const declared = new Set([...annotationSrc.matchAll(/^\s+\w[\w<>\[\]]*\s+(\w+)\(\)/gm)].map((m) => m[1]))
+  assert(declared.size > 0, 'could not parse CapacitorPlugin attributes')
+
+  const pluginSources = await Promise.all(
+    ['SteeringWheelGyroImuPlugin.java', 'EngineRumbleHapticPlugin.java'].map((f) =>
+      read(path.join(ROOT, 'native/android-plugins', f)),
+    ),
+  )
+  for (const src of pluginSources) {
+    for (const m of src.matchAll(/@CapacitorPlugin\(([^)]*)\)/g)) {
+      for (const attr of m[1].matchAll(/(\w+)\s*=/g)) {
+        if (!declared.has(attr[1])) {
+          throw new Error(`@CapacitorPlugin has no attribute "${attr[1]}" (declared: ${[...declared].join(', ')})`)
+        }
+      }
+    }
+  }
+
+  // Every @PluginMethod the JS bridge calls must exist on the Java side too.
+  const bridge = await read(path.join(ROOT, 'src/composables/useNativeBridge.js')).catch(() => '')
+  if (bridge) {
+    const exposed = new Set([...pluginSources.flatMap((s) => [...s.matchAll(/public void (\w+)\(PluginCall/g)].map((m) => m[1]))])
+    for (const m of bridge.matchAll(/registerPlugin\([^)]*\)\.(\w+)\(/g)) {
+      if (!exposed.has(m[1])) throw new Error(`the bridge calls ${m[1]}(), which no plugin exposes`)
+    }
+  }
+})
+
 await test('patch-mainactivity.mjs actually copies the plugins into a fresh project', async () => {
   // This ran in CI for three green smoke runs while being completely broken:
   // it read the plugins from inside `android/`, which `cap add` deletes. Only

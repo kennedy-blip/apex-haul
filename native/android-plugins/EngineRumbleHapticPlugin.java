@@ -41,7 +41,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  * while a phone call is active by checking the ringer mode — the driver keeps
  * their call, the game keeps its quiet.
  */
-@CapacitorPlugin(name = "EngineRumbleHaptic", requestPermissions = {})
+@CapacitorPlugin(name = "EngineRumbleHaptic") // no runtime permissions: vibration is non-dangerous
 public class EngineRumbleHapticPlugin extends Plugin {
 
     /** Never exceed ~62 % motor amplitude — a wheel-mounted phone overheats. */

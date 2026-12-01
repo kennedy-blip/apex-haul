@@ -48,7 +48,7 @@ import com.getcapacitor.annotation.CapacitorPlugin;
  * and the trapezoidal rate limiter so a sensor glitch becomes a lazy drift, not
  * a spin.
  */
-@CapacitorPlugin(name = "SteeringWheelGyro", requestPermissions = {})
+@CapacitorPlugin(name = "SteeringWheelGyro") // no runtime permissions: motion sensors are unrestricted
 public class SteeringWheelGyroImuPlugin extends Plugin implements SensorEventListener {
 
     /** Target sensor period in microseconds (~200 Hz). */
