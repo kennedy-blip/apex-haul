@@ -1,4 +1,4 @@
-package main
+package overland
 
 import (
 	"math"

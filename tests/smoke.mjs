@@ -482,6 +482,21 @@ await test('the Go planner is gofmt-clean, tested and dependency-free', async ()
   const tests = await read(path.join(ROOT, 'go_overland/convoy_planner_test.go'))
   const testCount = (tests.match(/^func Test/gm) ?? []).length
   assert(testCount >= 8, `only ${testCount} Go tests`)
+  // A Go directory may hold exactly one package (plus _test files in that same
+  // package). `package main` in the planner's test file broke both `go test` and
+  // Vercel's Go builder with "found packages overland and main".
+  const dirs = new Map()
+  for (const file of goFiles) {
+    const dir = path.dirname(file)
+    const pkg = (await read(file)).match(/^package\s+(\w+)/m)?.[1]
+    if (!pkg) throw new Error(`${rel(file)} declares no package`)
+    if (!dirs.has(dir)) dirs.set(dir, new Set())
+    dirs.get(dir).add(pkg)
+  }
+  for (const [dir, pkgs] of dirs) {
+    if (pkgs.size > 1) throw new Error(`${rel(dir)} mixes packages: ${[...pkgs].join(', ')}`)
+  }
+  assert(dirs.get(path.join(ROOT, 'go_overland'))?.has('overland'), 'the planner package must stay `overland`')
   const api = await read(path.join(ROOT, 'api/overland_dispatch.go'))
   assert(/package handler/.test(api), 'Vercel handler package')
   assert(/func Handler\(/.test(api), 'Vercel handler entry point')
