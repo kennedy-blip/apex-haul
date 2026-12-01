@@ -497,6 +497,44 @@ await test('the Go planner is gofmt-clean, tested and dependency-free', async ()
     if (pkgs.size > 1) throw new Error(`${rel(dir)} mixes packages: ${[...pkgs].join(', ')}`)
   }
   assert(dirs.get(path.join(ROOT, 'go_overland'))?.has('overland'), 'the planner package must stay `overland`')
+  // Go refuses to build with an unused import; JavaScript tooling does not care,
+  // which is how three of them survived to the Vercel builder. Check every Go
+  // file the same way `go vet` would.
+  for (const file of [...goFiles, path.join(ROOT, 'api/overland_dispatch.go'), path.join(ROOT, 'api/overland_dispatch_test.go')]) {
+    const src = await read(file)
+    const block = src.match(/^import\s*\(([\s\S]*?)\)/m)
+    if (!block) continue
+    // Strip only the import declarations — the package clause, comments and
+    // every function body must stay, or a used import looks unused.
+    const body = src.replace(/^import\s*\([\s\S]*?\)/m, '').replace(/^import\s+"[^"]+"\s*$/gm, '')
+    for (const m of block[1].matchAll(/^\s*(?:(\w+)\s+)?"([^"]+)"\s*$/gm)) {
+      const importedPath = m[2]
+      // An imported package is referred to by its *package clause*, not by the
+      // last path segment: `github.com/kennedy-blip/apex-haul/go_overland` is
+      // imported and used as `overland.X`.
+      let pkgName = importedPath.split('/').pop()
+      if (importedPath.startsWith('github.com/kennedy-blip/apex-haul/')) {
+        const relDir = importedPath.replace('github.com/kennedy-blip/apex-haul/', '')
+        // Never take the package name from a _test.go file: it may legitimately
+        // be `package main` (external test binary), which is not the identifier
+        // importers use.
+        const candidates = (await fs.readdir(path.join(ROOT, relDir)))
+          .filter((f) => f.endsWith('.go') && !f.endsWith('_test.go'))
+          .sort()
+        if (candidates.length > 0) {
+          const decl = (await read(path.join(ROOT, relDir, candidates[0]))).match(/^package\s+(\w+)/m)
+          if (decl) pkgName = decl[1]
+        }
+      }
+      const name = m[1] ?? pkgName
+      // `String.raw` keeps the escape literal; a plain template would turn \b
+      // into a backspace and the pattern would never match.
+      const used = new RegExp(String.raw`\b${name}\.`).test(body)
+      if (!used) {
+        throw new Error(`${rel(file)} imports "${m[2]}" but never uses ${name} — go build fails on this`)
+      }
+    }
+  }
   const api = await read(path.join(ROOT, 'api/overland_dispatch.go'))
   assert(/package handler/.test(api), 'Vercel handler package')
   assert(/func Handler\(/.test(api), 'Vercel handler entry point')

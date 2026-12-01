@@ -32,10 +32,7 @@ package overland
 
 import (
 	"container/heap"
-	"encoding/json"
-	"fmt"
 	"math"
-	"sort"
 	"sync"
 	"time"
 )
