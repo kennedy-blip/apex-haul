@@ -41,7 +41,9 @@ permissions:
   packages: read
 
 env:
-  NODE_VERSION: '20'
+  # jsdom@31 requires node ^22.22.2; pinning 20 made `npm ci` produce a tree
+  # the jsdom walk could not import. 22 is the floor the tests run on locally.
+  NODE_VERSION: '22'
   JAVA_VERSION: '17'
   GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx3g -Dorg.gradle.daemon=false'
 
@@ -52,7 +54,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: actions/setup-node@v4
         with:
@@ -98,7 +100,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - uses: actions/setup-node@v4
         with:
