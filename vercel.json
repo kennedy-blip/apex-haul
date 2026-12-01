@@ -7,8 +7,7 @@
   "cleanUrls": true,
   "trailingSlash": false,
   "regions": [
-    "iad1",
-    "fra1"
+    "iad1"
   ],
   "headers": [
     {
@@ -81,5 +80,10 @@
       "source": "/api/dispatch",
       "destination": "/api/overland_dispatch"
     }
-  ]
+  ],
+  "functions": {
+    "api/*.go": {
+      "maxDuration": 10
+    }
+  }
 }
