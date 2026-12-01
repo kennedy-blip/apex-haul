@@ -39,7 +39,7 @@ import com.getcapacitor.BridgeActivity;
  */
 public class MainActivity extends BridgeActivity {
     @Override
-    public void onCreate(android.os.Bundle savedInstanceState) {
+    protected void onCreate(android.os.Bundle savedInstanceState) {
         // Registered before super.onCreate so the bridge finds them at startup.
         registerPlugin(SteeringWheelGyroImuPlugin.class);
         registerPlugin(EngineRumbleHapticPlugin.class);

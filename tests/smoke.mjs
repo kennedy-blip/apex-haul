@@ -568,6 +568,58 @@ await test('both Java plugins exist and implement the Capacitor contract', async
   assert(/createWaveform/.test(haptic), 'haptics lost the waveform path')
 })
 
+await test('patch-mainactivity.mjs actually copies the plugins into a fresh project', async () => {
+  // This ran in CI for three green smoke runs while being completely broken:
+  // it read the plugins from inside `android/`, which `cap add` deletes. Only
+  // a real execution proves it, so build a throwaway Capacitor project and run
+  // the script the workflow runs.
+  const { mkdtemp, rm, mkdir, writeFile } = fs
+  const os = await import('node:os')
+  const { execFile } = await import('node:child_process')
+  const tmp = await mkdtemp(path.join(os.tmpdir(), 'apex-patch-'))
+  try {
+    const pkgDir = path.join(tmp, 'android/app/src/main/java/com/apexhaul/overland')
+    await mkdir(pkgDir, { recursive: true })
+    const main = path.join(pkgDir, 'MainActivity.java')
+    await writeFile(main, 'package com.apexhaul.overland;\n\nimport com.getcapacitor.BridgeActivity;\n\npublic class MainActivity extends BridgeActivity {}\n')
+
+    await new Promise((resolve, reject) => {
+      execFile(process.execPath, [path.join(ROOT, 'tools/patch-mainactivity.mjs'), main], { cwd: ROOT }, (err, stdout, stderr) => {
+        if (err) reject(new Error(`patch-mainactivity exited ${err.code}: ${stderr || stdout}`))
+        else resolve()
+      })
+    })
+
+    const patched = await read(main)
+    assert(patched.includes('registerPlugin(SteeringWheelGyroImuPlugin.class)'), 'gyro plugin not registered')
+    assert(patched.includes('registerPlugin(EngineRumbleHapticPlugin.class)'), 'haptic plugin not registered')
+    assert(/^package com\.apexhaul\.overland;/m.test(patched), 'package clause changed')
+    for (const name of ['SteeringWheelGyroImuPlugin.java', 'EngineRumbleHapticPlugin.java']) {
+      const copied = await read(path.join(pkgDir, name))
+      assert(/^package com\.apexhaul\.overland;/m.test(copied), `${name} kept the wrong package`)
+      assert(!/ai\.arena\.apexhaul/.test(copied), `${name} still references the old package`)
+    }
+    // Idempotent: a second run must not duplicate the registrations.
+    await new Promise((resolve, reject) => {
+      execFile(process.execPath, [path.join(ROOT, 'tools/patch-mainactivity.mjs'), main], { cwd: ROOT }, (err) => (err ? reject(err) : resolve()))
+    })
+    const twice = await read(main)
+    eq(twice.match(/registerPlugin\(/g).length, 2, 'registerPlugin ran twice')
+    // `BridgeActivity.onCreate` is `protected`; widening it to `public` in the
+    // generated activity is "attempting to assign weaker access privileges" and
+    // javac refuses. The template must match, or Gradle fails with the useless
+    // "cannot find symbol / exit code 1" the CI annotation showed.
+    const bridgeActivity = await read(path.join(ROOT, 'node_modules/@capacitor/android/capacitor/src/main/java/com/getcapacitor/BridgeActivity.java'))
+    const baseModifier = bridgeActivity.match(/\s(\w+) void onCreate\(/)?.[1]
+    if (baseModifier) {
+      const overrideModifier = twice.match(/\s(\w+) void onCreate\(/)?.[1]
+      eq(overrideModifier, baseModifier, 'MainActivity.onCreate must match BridgeActivity.onCreate visibility')
+    }
+  } finally {
+    await rm(tmp, { recursive: true, force: true })
+  }
+})
+
 await test('vercel.json declares the Go function routes and security headers', async () => {
   const vercel = JSON.parse(await read(path.join(ROOT, 'vercel.json')))
   eq(vercel.outputDirectory, 'dist', 'output directory')
