@@ -437,8 +437,8 @@ func Handler(w http.ResponseWriter, r *http.Request) {
               <code>[SIMULATOR ACTIVE]</code> badge is a first-class state, never an error.
             </p>
             <ul class="file-list mono">
-              <li><span class="text-accent">android/app/src/main/java/ai/arena/apexhaul/SteeringWheelGyroImuPlugin.java</span> 200 Hz SensorManager gyro + accel fusion, complementary filter</li>
-              <li><span class="text-accent">android/app/src/main/java/ai/arena/apexhaul/EngineRumbleHapticPlugin.java</span> VibrationEffect waveforms keyed to firing frequency</li>
+              <li><span class="text-accent">native/android-plugins/SteeringWheelGyroImuPlugin.java</span> 200 Hz SensorManager gyro + accel fusion, complementary filter</li>
+              <li><span class="text-accent">native/android-plugins/EngineRumbleHapticPlugin.java</span> VibrationEffect waveforms keyed to firing frequency</li>
             </ul>
             <div class="java-list">
               <div v-for="b in javaBridge" :key="b.id" class="java-row">

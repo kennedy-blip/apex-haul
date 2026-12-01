@@ -551,7 +551,7 @@ await test('the Go planner is gofmt-clean, tested and dependency-free', async ()
 })
 
 await test('both Java plugins exist and implement the Capacitor contract', async () => {
-  const dir = path.join(ROOT, 'android/app/src/main/java/ai/arena/apexhaul')
+  const dir = path.join(ROOT, 'native/android-plugins')
   const gyro = await read(path.join(dir, 'SteeringWheelGyroImuPlugin.java'))
   const haptic = await read(path.join(dir, 'EngineRumbleHapticPlugin.java'))
   for (const [name, text] of [['gyro', gyro], ['haptic', haptic]]) {
@@ -599,7 +599,9 @@ await test('package.json scripts point at files that exist', async () => {
       assert(await exists(target), `script "${name}" runs missing ${rel(target)}`)
     }
   }
-  eq(pkg.engines.node, '>=20', 'node engine floor')
+  // jsdom@31 declares node ^22.22.2; the CI failure that exposed this was a
+  // Node 20 job whose `npm ci` produced an unimportable tree.
+  assert(pkg.engines.node === '>=22.12', `node engine floor drifted to ${pkg.engines.node}`)
 })
 
 await test('index.html is wired to the module entry and the boot splash', async () => {

@@ -72,16 +72,23 @@ if (alreadyRegistered) {
 
 // Copy the plugin sources into the generated package so the imports resolve.
 // Resolve the repo root from this script's own location, never from cwd.
+//
+// The canonical sources live in `native/android-plugins/`, NOT under
+// `android/`. `cap add android` deletes the whole generated platform directory,
+// so anything the plugins are read from must be outside it — reading from
+// `android/.../ai/arena/apexhaul` worked only on machines that happened to keep
+// a stale copy around and failed on every clean CI checkout.
 const repoRoot = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
-const repoPlugins = path.join(repoRoot, 'android/app/src/main/java/ai/arena/apexhaul')
+const repoPlugins = path.join(repoRoot, 'native/android-plugins')
 for (const name of ['SteeringWheelGyroImuPlugin.java', 'EngineRumbleHapticPlugin.java']) {
   const dest = path.join(pluginDir, name)
-  if (path.resolve(dest) === path.resolve(path.join(repoPlugins, name))) continue
   try {
     let text = await fs.readFile(path.join(repoPlugins, name), 'utf8')
     for (const [from, to] of replacements) text = text.split(from).join(to)
-    await fs.writeFile(dest, text, 'utf8')
-    console.log(`  copied ${name} → ${pkg}`)
+    if (path.resolve(dest) !== path.resolve(path.join(repoPlugins, name))) {
+      await fs.writeFile(dest, text, 'utf8')
+      console.log(`  copied ${name} → ${pkg}`)
+    }
   } catch (err) {
     console.error(`  ✖ could not copy ${name}: ${err.message}`)
     process.exitCode = 1

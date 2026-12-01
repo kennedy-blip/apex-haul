@@ -32,7 +32,7 @@ commit.
 | **GLSL ES 3.00** | `src/shaders/` | 15 programs: PBR world + liquid-glass HUD | syntax lint · stage pairing · size budget |
 | **Rust** | `rust-overland/` | the reference tyre + terramechanics + chassis solver, `cdylib` + WASM | 19 unit-test invariants · ABI probe |
 | **Go 1.22** | `go_overland/`, `api/` | convoy A* planner + live freight pricing on Vercel | 10 planner tests · 6 handler tests |
-| **Java 17** | `android/…/ai/arena/apexhaul/` | 200 Hz gyro fusion, firing-frequency haptics | contract checks · amplitude caps |
+| **Java 17** | `native/android-plugins/` | 200 Hz gyro fusion, firing-frequency haptics | contract checks · amplitude caps |
 
 ```sh
 npm install

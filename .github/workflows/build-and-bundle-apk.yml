@@ -121,23 +121,15 @@ jobs:
         run: npm run build
 
       - name: Scaffold the Android project
-        # Only the two hand-written Java plugins are tracked under android/.
-        # `cap add android` writes the full Gradle project, so stash the plugins
-        # first and restore them afterwards.
         run: |
-          PLUGINS=android/app/src/main/java/ai/arena/apexhaul
-          STASH="$RUNNER_TEMP/apex-plugins"
-          mkdir -p "$STASH"
-          # Stash the two hand-written plugins so `cap add` (which regenerates
-          # android/) cannot lose them. They are re-placed next to MainActivity
-          # by tools/patch-mainactivity.mjs, which rewrites the package to the
-          # one Capacitor generates.
-          cp -v "$PLUGINS"/*.java "$STASH"/ 2>/dev/null || true
-          if [ ! -f android/gradle/wrapper/gradle-wrapper.properties ]; then
-            npx cap add android
-          fi
-          mkdir -p "$PLUGINS"
-          cp -v "$STASH"/*.java "$PLUGINS"/ 2>/dev/null || true
+          # `android/` is a generated platform directory. The plugin sources are
+          # canonical under native/android-plugins/ precisely so they survive
+          # this: `cap add` refuses to run when android/ exists at all, and the
+          # earlier stash/restore dance only worked while a stale copy happened
+          # to be there. Wipe and regenerate, then let patch-mainactivity.mjs
+          # copy the plugins into the package Capacitor actually produced.
+          rm -rf android
+          npx cap add android
           npx cap sync android
 
       - name: Register the native plugins in MainActivity
