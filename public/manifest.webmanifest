@@ -1,16 +1,22 @@
 {
   "id": "/",
-  "name": "APEX-HAUL: OVERLAND — Heavy Off-Road Simulator",
+  "name": "APEX-HAUL: OVERLAND \u2014 Heavy Off-Road Simulator",
   "short_name": "APEX-HAUL",
   "description": "60 FPS WebGL2 open-world off-road heavy truck simulator with deformable mud/snow terramechanics, Pacejka tires, winch and crane recovery.",
   "start_url": "/",
   "scope": "/",
   "display": "fullscreen",
-  "display_override": ["fullscreen", "standalone"],
+  "display_override": [
+    "fullscreen",
+    "standalone"
+  ],
   "orientation": "landscape",
   "background_color": "#070B14",
   "theme_color": "#070B14",
-  "categories": ["games", "simulation"],
+  "categories": [
+    "games",
+    "simulation"
+  ],
   "lang": "en",
   "dir": "ltr",
   "icons": [
@@ -31,14 +37,6 @@
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "maskable"
-    }
-  ],
-  "screenshots": [
-    {
-      "src": "/icons/screenshot-wide.png",
-      "sizes": "1280x720",
-      "type": "image/png",
-      "form_factor": "wide"
     }
   ]
 }

@@ -826,6 +826,16 @@ await test('the web app manifest is installable: real icons at the declared size
     sizes.add(w)
     if (String(icon.purpose ?? '').includes('maskable')) hasMaskable = true
   }
+  // Anything else the manifest points at must also exist. I removed a
+  // `screenshots` entry by hand after noticing it named a file I never
+  // generated — the same broken promise as the manifest 404 itself.
+  for (const shot of manifest.screenshots ?? []) {
+    const rel = shot.src.replace(/^\//, '')
+    await fs.access(path.join(ROOT, 'public', rel)).catch(() => {
+      throw new Error(`manifest screenshots entry ${shot.src} does not exist`)
+    })
+  }
+
   assert(sizes.has(192), 'no 192x192 icon — Chrome requires it to offer install')
   assert(sizes.has(512), 'no 512x512 icon — Chrome requires it for the splash screen')
   assert(hasMaskable, 'no maskable icon — Android crops a circle into the artwork')
