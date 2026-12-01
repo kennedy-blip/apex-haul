@@ -752,7 +752,13 @@ await test('every asset index.html references actually exists in the build', asy
   // never existed, so the deployed page logged a 404 on every load and Chrome
   // refused to treat the game as installable. A link tag is a promise; this walks
   // the promises and checks the files are there.
-  const html = await read(path.join(ROOT, 'dist', 'index.html'))
+  // CI runs this file *before* `npm run build` (smoke must not depend on the
+  // artifact it is checking), so there may be no dist/ yet. The check is still
+  // meaningful in the local/full pipeline: verify against dist when it exists,
+  // otherwise assert the source link tags have a matching file in public/.
+  const distHtml = path.join(ROOT, 'dist', 'index.html')
+  const built = await fs.access(distHtml).then(() => true, () => false)
+  const html = built ? await read(distHtml) : await read(path.join(ROOT, 'index.html'))
   const refs = new Set()
   for (const m of html.matchAll(/<link[^>]+href=["']([^"']+)["']/g)) {
     const href = m[1]
@@ -762,19 +768,25 @@ await test('every asset index.html references actually exists in the build', asy
   }
   assert(refs.size > 0, 'index.html references nothing local — the walk is not looking at the right file')
 
+  // Resolve each reference against the tree that actually serves it.
+  const roots = built ? [path.join(ROOT, 'dist')] : [path.join(ROOT, 'public'), ROOT]
   const missing = []
   for (const href of refs) {
     const clean = href.replace(/^\.\//, '/').split('#')[0].split('?')[0]
     const rel = clean.replace(/^\//, '') || 'index.html'
-    try {
-      await fs.access(path.join(ROOT, 'dist', rel))
-    } catch {
-      missing.push(href)
+    let found = false
+    for (const root of roots) {
+      try {
+        await fs.access(path.join(root, rel))
+        found = true
+        break
+      } catch {}
     }
+    if (!found) missing.push(href)
   }
   assert(
     missing.length === 0,
-    `index.html references files the build does not emit: ${missing.join(', ')}`,
+    `index.html references files nothing emits or ships: ${missing.join(', ')}`,
   )
 })
 
@@ -782,8 +794,10 @@ await test('the web app manifest is installable: real icons at the declared size
   // A manifest that names a 192px icon pointing at a 64px file (or a missing one)
   // makes Chrome drop installability silently — the browser console is the only
   // place it says so. Check the declarations against the actual PNG headers.
-  const raw = await read(path.join(ROOT, 'dist', 'manifest.webmanifest'))
+  const raw = await read(path.join(ROOT, 'public', 'manifest.webmanifest'))
   const manifest = JSON.parse(raw)
+  const distDir = path.join(ROOT, 'dist')
+  const builtArtifact = await fs.access(path.join(distDir, 'manifest.webmanifest')).then(() => true, () => false)
 
   assert(manifest.name?.length > 0, 'manifest needs a name')
   assert(manifest.short_name?.length <= 12 + 1, `short_name too long for a launcher: ${manifest.short_name}`)
@@ -797,7 +811,13 @@ await test('the web app manifest is installable: real icons at the declared size
   for (const icon of manifest.icons) {
     assert(icon.type === 'image/png', `icon ${icon.src} is not PNG — Chrome ignores SVG-only manifests`)
     const rel = icon.src.replace(/^\//, '')
-    const buf = await fs.readFile(path.join(ROOT, 'dist', rel))
+    // Icons ship from public/; when a build exists also confirm Vite copied it.
+    const buf = await fs.readFile(path.join(ROOT, 'public', rel))
+    if (builtArtifact) {
+      await fs.access(path.join(distDir, rel)).catch(() => {
+        throw new Error(`${icon.src} is in public/ but missing from dist/ — Vite did not copy it`)
+      })
+    }
     // PNG signature, then IHDR width/height at fixed offsets.
     assert(buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])), `${icon.src} is not a PNG`)
     const w = buf.readUInt32BE(16)
