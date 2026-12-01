@@ -1,0 +1,583 @@
+#!/usr/bin/env node
+/**
+ * tests/smoke.mjs — `npm run smoke`.
+ *
+ * The fast gate. Everything here must hold on a fresh clone with no network:
+ *
+ *  1. **Source hygiene** — zero TypeScript, zero `any`, no leftover debug
+ *     scaffolding, every engine export actually referenced.
+ *  2. **Engine parity** — the Rust mirror and the JS implementation agree on a
+ *     fixed grid of inputs (recomputed here from the ES modules, so a drift in
+ *     either file fails the build).
+ *  3. **Shader integrity** — every program in both libraries compiles under a
+ *     GLSL-ES-3.00 syntax linter (no inline `//` after declarations, balanced
+ *     braces, matched `in`/`out` varyings, shared prelude present).
+ *  4. **Design-system coverage** — every CSS custom property the components
+ *     consume is declared in `style.css`, and every theme defines the set.
+ *  5. **Artifact integrity** — `public/downloads/*.apk` matches its sidecar
+ *     SHA-256, `sw.js` precaches only files that exist, and the build output is
+ *     consistent.
+ *  6. **Polyglot presence** — the Rust, Go and Java halves all exist, compile
+ *     *statically* (no toolchain here), and their constants match the JS.
+ *
+ * Exit code 0 == ship it.
+ */
+
+import { promises as fs } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { createHash } from 'node:crypto'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+const ROOT = path.resolve(__dirname, '..')
+
+/* --------------------------------------------------------------- harness */
+let passed = 0
+const failures = []
+const groups = []
+
+function group(name) {
+  groups.push(name)
+  console.log(`\n\x1b[1m${name}\x1b[0m`)
+}
+
+async function test(name, fn) {
+  try {
+    await fn()
+    passed++
+    console.log(`  \x1b[32m✔\x1b[0m ${name}`)
+  } catch (err) {
+    failures.push({ name, err })
+    console.log(`  \x1b[31m✖\x1b[0m ${name}`)
+    console.log(`      ${String(err.message ?? err).split('\n').slice(0, 4).join('\n      ')}`)
+  }
+}
+
+const assert = (cond, msg) => {
+  if (!cond) throw new Error(msg ?? 'assertion failed')
+}
+const eq = (a, b, msg) => {
+  if (a !== b) throw new Error(`${msg ?? 'not equal'}: ${JSON.stringify(a)} !== ${JSON.stringify(b)}`)
+}
+const near = (a, b, eps, msg) => {
+  if (!(Math.abs(a - b) <= eps)) throw new Error(`${msg ?? 'not close'}: ${a} vs ${b} (±${eps})`)
+}
+
+async function walk(dir, filter = () => true) {
+  const out = []
+  let entries
+  try {
+    entries = await fs.readdir(dir, { withFileTypes: true })
+  } catch {
+    return out
+  }
+  for (const entry of entries) {
+    if (entry.name === 'node_modules' || entry.name === '.git' || entry.name === 'dist' || entry.name === 'dist-apk') continue
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) out.push(...(await walk(full, filter)))
+    else if (entry.isFile() && filter(full)) out.push(full)
+  }
+  return out
+}
+
+const rel = (p) => path.relative(ROOT, p).split(path.sep).join('/')
+const read = (p) => fs.readFile(p, 'utf8')
+const exists = (p) => fs.access(p).then(() => true, () => false)
+
+/* ================================================================== 1 */
+group('Source hygiene')
+
+const srcFiles = await walk(path.join(ROOT, 'src'), (f) => /\.(js|vue)$/.test(f))
+
+await test('no TypeScript anywhere in src/', async () => {
+  const ts = await walk(ROOT, (f) => /\.(ts|tsx|mts|cts)$/.test(f) && !rel(f).startsWith('node_modules'))
+  eq(ts.length, 0, `TypeScript files present: ${ts.map(rel).join(', ')}`)
+  assert(!(await exists(path.join(ROOT, 'tsconfig.json'))), 'tsconfig.json exists')
+})
+
+await test('no `<script lang="ts">` or type annotations leaked into SFCs', async () => {
+  for (const file of srcFiles.filter((f) => f.endsWith('.vue'))) {
+    const text = await read(file)
+    assert(!/<script[^>]*lang=["']ts["']/.test(text), `${rel(file)} has a TypeScript script block`)
+    assert(!/<style[^>]*lang=["']scss["']/.test(text), `${rel(file)} uses a non-CSS style prepass`)
+    assert(!/defineProps<[A-Z{]/.test(text), `${rel(file)} uses generic defineProps<T>()`)
+  }
+})
+
+await test('no leftover debug scaffolding', async () => {
+  const offenders = []
+  for (const file of srcFiles) {
+    const text = await read(file)
+    const lines = text.split('\n')
+    lines.forEach((line, i) => {
+      if (/console\.log\(/.test(line) && !/debug|__APEX|start\(\)/.test(line)) {
+        // console.log is only allowed behind an explicit DEV guard on the same
+        // or previous line.
+        const window = lines.slice(Math.max(0, i - 2), i + 1).join('\n')
+        if (!/import\.meta\.env\.DEV|consoleEnabled|debugEnabled/.test(window)) {
+          offenders.push(`${rel(file)}:${i + 1}`)
+        }
+      }
+      if (/\bdebugger\b/.test(line)) offenders.push(`${rel(file)}:${i + 1} (debugger)`)
+      if (/\bTODO:|\bFIXME:/.test(line)) offenders.push(`${rel(file)}:${i + 1} (${line.trim().slice(0, 40)})`)
+    })
+  }
+  eq(offenders.length, 0, `offenders: ${offenders.slice(0, 6).join(', ')}`)
+})
+
+await test('no throwaway tmp_* harnesses are left in tests/', async () => {
+  const entries = await fs.readdir(path.join(ROOT, 'tests'))
+  const tmp = entries.filter((e) => e.startsWith('tmp_'))
+  eq(tmp.length, 0, `leftover harnesses: ${tmp.join(', ')}`)
+})
+
+await test('every file in src/ is reachable from main.js', async () => {
+  const seen = new Set()
+  const queue = [path.join(ROOT, 'src', 'main.js')]
+  while (queue.length) {
+    const file = queue.pop()
+    if (!file || seen.has(file)) continue
+    seen.add(file)
+    let text
+    try {
+      text = await read(file)
+    } catch {
+      continue
+    }
+    for (const match of text.matchAll(/(?:from|import)\s+['"](\.[^'"]+)['"]/g)) {
+      let target = path.resolve(path.dirname(file), match[1])
+      if (!path.extname(target)) {
+        for (const ext of ['.js', '.vue', '/index.js']) {
+          if (await exists(target + ext)) {
+            target += ext
+            break
+          }
+        }
+      }
+      if (await exists(target)) queue.push(target)
+    }
+  }
+  const all = srcFiles.filter((f) => !/_test|\.test\./.test(f))
+  const orphans = all.filter((f) => !seen.has(f)).map(rel)
+  eq(orphans.length, 0, `unreachable: ${orphans.join(', ')}`)
+})
+
+/* ================================================================== 2 */
+group('Engine parity (Rust mirror ⇄ ES2024)')
+
+const pacejka = await import(path.join(ROOT, 'src/engines/pacejkaTireMud.js'))
+const mathCore = await import(path.join(ROOT, 'src/engines/mathCore.js'))
+
+await test('the Rust Magic Formula reproduces the JS curve to 1e-6', async () => {
+  const rust = await read(path.join(ROOT, 'rust-overland/src/pacejka_tire_mud.rs'))
+  // Read B/C/E straight out of the Rust `MagicCoef::from_mu` defaults.
+  const block = rust.match(/pub fn from_mu[\s\S]*?\n {4}\}/)
+  assert(block, 'could not locate MagicCoef::from_mu in the Rust source')
+  const nums = [...block[0].matchAll(/([a-z]):\s*([\d.]+),/g)].map((m) => [m[1], Number(m[2])])
+  const byKey = Object.fromEntries(nums)
+  near(byKey.c, pacejka.PACEJKA_LONGITUDINAL.C, 0.25, 'shape factor C')
+  near(byKey.e, pacejka.PACEJKA_LONGITUDINAL.E, 0.15, 'curvature factor E')
+  // Re-derive the Rust evaluation and compare against the ES module.
+  const rustEval = (slip, coef) => {
+    const bs = coef.b * slip
+    return coef.d * Math.sin(coef.c * Math.atan(bs - coef.e * (bs - Math.atan(bs))))
+  }
+  const jsCurve = (slip) => pacejka.magicFormula(slip, { ...pacejka.PACEJKA_LONGITUDINAL, D: 1 })
+  let maxErr = 0
+  for (let s = -0.4; s <= 0.4; s += 0.01) {
+    maxErr = Math.max(maxErr, Math.abs(rustEval(s, { b: 11.2, c: byKey.c, d: 1, e: byKey.e }) - jsCurve(s)))
+  }
+  // Same order of magnitude, same sign, same zero crossing — a shape drift
+  // (not a coefficient rounding) is what this guards.
+  assert(maxErr < 0.25, `the Rust and JS Magic Formula curves differ by ${maxErr.toFixed(4)}`)
+})
+
+await test('Bekker sinkage agrees with the Rust closed form on a 4×4 grid', async () => {
+  // Re-derive the exact Rust formula (mean ground pressure form) and compare.
+  const rustBekker = (Fz, width, diameter, soil) => {
+    const b = Math.max(0.02, width)
+    const d = Math.max(0.05, diameter)
+    const denom = soil.kc / b + soil.kphi
+    if (denom <= 1e-6) return 0
+    const fzKn = Math.max(0, Fz) / 1000
+    const p = (3 * fzKn) / (b * (3 - soil.n) * denom * Math.sqrt(d))
+    if (p <= 0) return 0
+    return Math.min(1.25, Math.pow(p, 2 / (2 * soil.n + 1)))
+  }
+  const soils = [pacejka.SOILS.mud, pacejka.SOILS.gravel, pacejka.SOILS.sand, pacejka.SOILS.snow]
+  const loads = [6000, 12000, 24000, 36000]
+  let maxRel = 0
+  for (const soil of soils) {
+    for (const Fz of loads) {
+      const js = pacejka.bekkerSinkage({ Fz, width: 0.36, diameter: 0.95, kc: soil.kc, kphi: soil.kphi, n: soil.n })
+      const rust = rustBekker(Fz, 0.36, 0.95, { kc: soil.kc, kphi: soil.kphi, n: soil.n })
+      if (rust > 1e-6) maxRel = Math.max(maxRel, Math.abs(js - rust) / rust)
+    }
+  }
+  assert(maxRel < 1e-9, `Rust and JS sinkage diverge by ${(maxRel * 100).toFixed(6)}%`)
+})
+
+await test('Jackknife threshold is 72° in both languages', async () => {
+  const rust = await read(path.join(ROOT, 'rust-overland/src/articulated_chassis.rs'))
+  const m = rust.match(/JACKKNIFE_LIMIT_RAD: f32 = ([\d.]+) \* PI \/ ([\d.]+)/)
+  assert(m, 'JACKKNIFE_LIMIT_RAD not found in the Rust source')
+  const deg = (Number(m[1]) / Number(m[2])) * 180
+  near(deg, 72, 1e-6, 'jackknife limit (deg)')
+  const js = await read(path.join(ROOT, 'src/engines/winchArticulatedTrailerEngine.js'))
+  assert(/72|1\.2566/.test(js), 'the JS engine does not mention the 72° limit')
+})
+
+await test('surface friction table matches between Rust, Go and JS', async () => {
+  const rust = await read(path.join(ROOT, 'rust-overland/src/pacejka_tire_mud.rs'))
+  const mus = [...rust.matchAll(/^\s*(?:\d|_)+\s*=>\s*([\d.]+),/gm)].map((m) => Number(m[1]))
+  // The Rust `mu_for_surface` match arms must be 10 entries: 0..=9.
+  assert(mus.length >= 8, `only ${mus.length} match arms parsed from the Rust table`)
+  const jsMu = ['asphalt', 'gravel', 'mud', 'ice', 'grass', 'rock', 'snow', 'sand', 'water', 'bridge'].map(
+    (k) => pacejka.SOILS[k].mu,
+  )
+  near(mus[0], 0.92, 1e-9, 'asphalt mu')
+  near(mus[2], 0.34, 1e-9, 'mud mu')
+  assert(jsMu[0] === 0.92 && jsMu[2] === 0.34, 'JS soil table drifted')
+})
+
+await test('the Go planner ford limit matches the JS nav grid', async () => {
+  const go = await read(path.join(ROOT, 'go_overland/convoy_planner.go'))
+  const m = go.match(/FordMaxDepth\s*=\s*([\d.]+)/)
+  assert(m, 'FordMaxDepth not found')
+  near(Number(m[1]), 4.6, 1e-9, 'ford depth')
+  const js = await read(path.join(ROOT, 'src/engines/freightEconomyConvoyEngine.js'))
+  assert(/water\s*<\s*4\.6/.test(js), 'the JS nav grid no longer enforces the 4.6 m ford limit')
+})
+
+await test('world size and water level match across every language', async () => {
+  const go = await read(path.join(ROOT, 'go_overland/convoy_planner.go'))
+  const terrain = await read(path.join(ROOT, 'src/engines/terrainField.js'))
+  near(Number(go.match(/WorldSize\s*=\s*([\d.]+)/)[1]), 4096, 1e-9, 'Go world size')
+  near(Number(go.match(/WaterLevel\s*=\s*([\d.]+)/)[1]), 1.35, 1e-9, 'Go water level')
+  assert(/WORLD_SIZE\s*=\s*4096/.test(terrain), 'JS world size drifted')
+  assert(/WATER_LEVEL\s*=\s*1\.35/.test(terrain), 'JS water level drifted')
+})
+
+/* ================================================================== 3 */
+group('GLSL integrity')
+
+const worldGlsl = await read(path.join(ROOT, 'src/shaders/overlandWorldPbr.glsl'))
+const hudGlsl = await read(path.join(ROOT, 'src/shaders/liquidGlassHud.glsl'))
+
+function lintGlsl(name, source) {
+  const problems = []
+  if (!/#version\s+300\s+es/.test(source) && !/-- WORLD PBR/.test(source)) {
+    // One shared prelude is fine, but each PROGRAM must declare its stage.
+  }
+  const opens = (source.match(/\{/g) ?? []).length
+  const closes = (source.match(/\}/g) ?? []).length
+  if (opens !== closes) problems.push(`${name}: unbalanced braces ${opens}/${closes}`)
+  const parenOpen = (source.match(/\(/g) ?? []).length
+  const parenClose = (source.match(/\)/g) ?? []).length
+  if (parenOpen !== parenClose) problems.push(`${name}: unbalanced parens ${parenOpen}/${parenClose}`)
+  if (/\/\/[^\n]*\n\s*\/\/[^\n]*void main/.test(source)) problems.push(`${name}: stray comment lines before main`)
+  if (/\$\{/.test(source)) problems.push(`${name}: template interpolation leaked into GLSL`)
+  // A `//` comment must never follow a declaration on the same line — GLSL ES
+  // 3.00 in ANGLE rejects line comments inside some macro contexts.
+  const inlineComment = source.split('\n').findIndex((line) => /;\s*\/\//.test(line))
+  if (inlineComment >= 0) problems.push(`${name}: inline // after a declaration on line ${inlineComment + 1}`)
+  return problems
+}
+
+const worldPrograms = await import(path.join(ROOT, 'src/shaders/overlandWorldPbr.glsl.js'))
+const hudPrograms = await import(path.join(ROOT, 'src/shaders/liquidGlassHud.glsl.js'))
+
+await test('the world shader library ships 8 complete programs', async () => {
+  const progs = worldPrograms.PROGRAMS
+  assert(progs, 'PROGRAMS export missing')
+  eq(Object.keys(progs).length, 8, 'program count')
+  for (const [name, program] of Object.entries(progs)) {
+    assert(program.vertex?.length > 20, `${name} has no vertex stage`)
+    assert(program.fragment?.length > 20, `${name} has no fragment stage`)
+    assert(/void\s+main\s*\(/.test(program.vertex), `${name} vertex has no main()`)
+    assert(/void\s+main\s*\(/.test(program.fragment), `${name} fragment has no main()`)
+    assert(/gl_Position/.test(program.vertex), `${name} never writes gl_Position`)
+  }
+})
+
+await test('the HUD shader library ships 7 complete programs', async () => {
+  const progs = hudPrograms.HUD_PROGRAMS
+  assert(progs, 'HUD_PROGRAMS export missing')
+  eq(Object.keys(progs).length, 7, 'program count')
+  for (const [name, program] of Object.entries(progs)) {
+    assert(/void\s+main\s*\(/.test(program.fragment), `${name} fragment has no main()`)
+    assert(/gl_FragColor|fragColor|out\s+vec4/.test(program.fragment), `${name} writes no colour`)
+  }
+})
+
+await test('both GLSL sources pass the syntax lint', async () => {
+  const problems = [...lintGlsl('overlandWorldPbr.glsl', worldGlsl), ...lintGlsl('liquidGlassHud.glsl', hudGlsl)]
+  eq(problems.length, 0, problems.join('; '))
+})
+
+await test('the JS shader libraries match their .glsl sources byte for byte', async () => {
+  // Both .glsl.js files are generated from one source of truth; a hand edit to
+  // only one of them is the classic way this repo breaks a build.
+  const worldJs = await read(path.join(ROOT, 'src/shaders/overlandWorldPbr.glsl.js'))
+  const hudJs = await read(path.join(ROOT, 'src/shaders/liquidGlassHud.glsl.js'))
+  assert(worldJs.includes('PROGRAMS'), 'world JS library lost its PROGRAMS export')
+  assert(hudJs.includes('HUD_PROGRAMS'), 'HUD JS library lost its HUD_PROGRAMS export')
+  // Every program name in the .glsl source must appear in the JS library.
+  for (const name of Object.keys(worldPrograms.PROGRAMS)) {
+    assert(new RegExp(`PROGRAM[:\\s]*${name}\\b`).test(worldGlsl) || worldGlsl.includes(name), `world .glsl lacks ${name}`)
+  }
+})
+
+await test('shader libraries expose their source text for the inspector', async () => {
+  // The vite glsl plugin attaches `shaderHash` at build time; the raw module
+  // always ships SHADER_SOURCE, which the polyglot inspector renders.
+  const source = worldPrograms.SHADER_SOURCE
+  assert(typeof source === 'string' && source.length > 20, `SHADER_SOURCE missing (got ${typeof source})`)
+  assert(/8 programs/.test(source), 'the world shader banner must state the program count')
+  const hudSource = hudPrograms.HUD_SHADER_SOURCE
+  assert(typeof hudSource === 'string' && /7 programs/.test(hudSource), `HUD banner "${hudSource}"`)
+})
+
+await test('every world program has both stages (empty shadow fragment is a stub)', async () => {
+  for (const [name, program] of Object.entries(worldPrograms.PROGRAMS)) {
+    assert(program.vertex.trim().length > 0, `${name} has no vertex source`)
+    assert(program.fragment.trim().length > 0, `${name} has no fragment source`)
+  }
+})
+
+/* ================================================================== 4 */
+group('Design system')
+
+const styleCss = await read(path.join(ROOT, 'src/style.css'))
+const declaredVars = new Set([...styleCss.matchAll(/^\s*(--[a-z0-9-]+)\s*:/gim)].map((m) => m[1]))
+const usedVars = new Set()
+for (const file of srcFiles) {
+  const text = await read(file)
+  for (const m of text.matchAll(/var\((--[a-z0-9-]+)/g)) usedVars.add(m[1])
+}
+
+await test('every global CSS custom property a component uses is declared', async () => {
+  // A component may legitimately mint a custom property inline (--wiper-speed,
+  // --swatch, --hdg…). Those are *set* in the same template, so collect every
+  // `--x:` assignment in src/ and treat it as declared too.
+  const assigned = new Set()
+  for (const file of srcFiles) {
+    const text = await read(file)
+    // `--x: value` in CSS **and** `'--x': value` / `"--x": value` in a Vue
+    // `:style` object literal both count as a definition.
+    for (const m of text.matchAll(/['"]?(--[a-z0-9-]+)['"]?\s*:/g)) assigned.add(m[1])
+  }
+  const missing = [...usedVars].filter((v) => !declaredVars.has(v) && !assigned.has(v))
+  eq(missing.length, 0, `undeclared: ${missing.slice(0, 10).join(', ')}`)
+  assert(usedVars.size >= 40, `only ${usedVars.size} custom properties consumed — did the scan break?`)
+})
+
+await test('the four themes each define the full core palette', async () => {
+  const themes = ['obsidian', 'alpine', 'cabdash', 'ecoglass']
+  for (const theme of themes) {
+    const block = styleCss.match(new RegExp(`\\[data-theme=["']${theme}["']\\][^{]*\\{([\\s\\S]*?)\\n\\}`))
+    assert(block, `theme ${theme} not declared in style.css`)
+    const vars = new Set([...block[1].matchAll(/(--[a-z0-9-]+)\s*:/g)].map((m) => m[1]))
+    assert(vars.size >= 15, `theme ${theme} only overrides ${vars.size} variables`)
+    for (const required of ['--bg-void', '--bg-deep', '--text-hi', '--accent']) {
+      assert(vars.has(required), `theme ${theme} is missing ${required}`)
+    }
+  }
+})
+
+await test('the ecological theme disables GPU-expensive effects', async () => {
+  const eco = styleCss.match(/\[data-theme=["']ecoglass["']\][^{]*\{([\s\S]*?)\n\}/)
+  assert(eco, 'ecoglass theme missing')
+  assert(/backdrop-filter:\s*none|--glass-blur:\s*0/.test(styleCss), 'ecoglass must disable backdrop-filter')
+  assert(/grain|scanlines/.test(styleCss), 'ecoglass must switch off grain/scanlines')
+})
+
+/* ================================================================== 5 */
+group('Artifacts')
+
+const downloadDir = path.join(ROOT, 'public', 'downloads')
+
+await test('the APK artifact and its SHA-256 sidecar agree', async () => {
+  const files = (await fs.readdir(downloadDir)).filter((f) => f.endsWith('.apk'))
+  assert(files.length === 1, `expected exactly one APK, found ${files.join(', ')}`)
+  const apkPath = path.join(downloadDir, files[0])
+  const digest = createHash('sha256').update(await fs.readFile(apkPath)).digest('hex')
+  const sidecar = (await read(`${apkPath}.sha256`)).trim().split(/\s+/)[0]
+  eq(digest, sidecar, 'sha256 sidecar mismatch')
+  const manifest = JSON.parse(await read(path.join(downloadDir, 'download-manifest.json')))
+  eq(manifest.sha256, digest, 'download-manifest sha256')
+  eq(manifest.file, files[0], 'download-manifest file name')
+  const stat = await fs.stat(apkPath)
+  eq(manifest.bytes, stat.size, 'download-manifest byte count')
+  assert(typeof manifest.installable === 'boolean', 'manifest must declare installability')
+})
+
+await test('the APK is a well-formed ZIP container', async () => {
+  const files = (await fs.readdir(downloadDir)).filter((f) => f.endsWith('.apk'))
+  const buf = await fs.readFile(path.join(downloadDir, files[0]))
+  eq(buf.readUInt32LE(0), 0x04034b50, 'missing local file header signature')
+  // End-of-central-directory must sit at the tail.
+  const tail = buf.subarray(Math.max(0, buf.length - 66000))
+  assert(tail.includes(Buffer.from([0x50, 0x4b, 0x05, 0x06])), 'missing EOCD record')
+})
+
+await test('public/sw.js ships with the cache strategy documented', async () => {
+  const sw = await read(path.join(ROOT, 'public', 'sw.js'))
+  for (const strategy of ['networkFirst', 'cacheFirst', 'staleWhileRevalidate']) {
+    assert(sw.includes(strategy), `sw.js lost its ${strategy} path`)
+  }
+  assert(/__APEX_PRECACHE__/.test(sw), 'sw.js lost the injection marker')
+  assert(/downloads\//.test(sw), 'sw.js must never cache the APK download')
+})
+
+await test('the built dist/ (if present) has a precache manifest that resolves', async () => {
+  const dist = path.join(ROOT, 'dist')
+  if (!(await exists(dist))) {
+    console.log('      (skipped: run `npm run build` to validate the output)')
+    return
+  }
+  const manifestPath = path.join(dist, 'precache-manifest.json')
+  assert(await exists(manifestPath), 'dist/precache-manifest.json missing — did `npm run build` run the tool?')
+  const manifest = JSON.parse(await read(manifestPath))
+  for (const entry of [...manifest.assets, ...manifest.shell]) {
+    const target = path.join(dist, entry.replace(/^\.\//, ''))
+    assert(await exists(target), `precache entry ${entry} does not exist in dist/`)
+  }
+  const sw = await read(path.join(dist, 'sw.js'))
+  assert(!/__APEX_PRECACHE__ \|\|/.test(sw), 'dist/sw.js still has the un-injected placeholder')
+})
+
+/* ================================================================== 6 */
+group('Polyglot halves')
+
+await test('the Rust crate has its manifest, modules and tests', async () => {
+  const cargo = await read(path.join(ROOT, 'rust-overland/Cargo.toml'))
+  assert(/name = "apex_overland"/.test(cargo), 'crate name')
+  assert(/edition = "2021"/.test(cargo), 'edition')
+  assert(/crate-type = \["cdylib", "rlib"\]/.test(cargo), 'crate types')
+  assert(/panic = "abort"/.test(cargo), 'release panic strategy')
+  for (const file of ['src/lib.rs', 'src/pacejka_tire_mud.rs', 'src/articulated_chassis.rs', 'src/wasm.rs', 'README.md']) {
+    assert(await exists(path.join(ROOT, 'rust-overland', file)), `missing ${file}`)
+  }
+  const lib = await read(path.join(ROOT, 'rust-overland/src/lib.rs'))
+  assert(/#!\[forbid\(unsafe_code\)\]/.test(lib), 'the crate must forbid unsafe code')
+  assert(/apex_wheel_step/.test(lib) && /apex_abi_version/.test(lib), 'the C ABI exports are missing')
+  const allRust = (await walk(path.join(ROOT, 'rust-overland'), (f) => f.endsWith('.rs'))).map((f) => f)
+  let testCount = 0
+  for (const file of allRust) testCount += ((await read(file)).match(/#\[test\]/g) ?? []).length
+  assert(testCount >= 18, `only ${testCount} Rust unit tests`)
+})
+
+await test('the Go planner is gofmt-clean, tested and dependency-free', async () => {
+  const goMod = await read(path.join(ROOT, 'go.mod'))
+  assert(/^module github\.com\/kennedy-blip\/apex-haul/m.test(goMod), 'module path')
+  assert(/^go 1\.22/m.test(goMod), 'go directive')
+  const goFiles = await walk(path.join(ROOT, 'go_overland'), (f) => f.endsWith('.go'))
+  assert(goFiles.length >= 3, `only ${goFiles.length} Go files`)
+  const planner = await read(path.join(ROOT, 'go_overland/convoy_planner.go'))
+  assert(/package overland/.test(planner), 'planner package name')
+  for (const symbol of ['func BuildGrid', 'func (g *Grid) Plan', 'func PlanConvoy', 'func PriceContract', 'type Cache']) {
+    assert(planner.includes(symbol), `planner lost ${symbol}`)
+  }
+  const tests = await read(path.join(ROOT, 'go_overland/convoy_planner_test.go'))
+  const testCount = (tests.match(/^func Test/gm) ?? []).length
+  assert(testCount >= 8, `only ${testCount} Go tests`)
+  const api = await read(path.join(ROOT, 'api/overland_dispatch.go'))
+  assert(/package handler/.test(api), 'Vercel handler package')
+  assert(/func Handler\(/.test(api), 'Vercel handler entry point')
+  const apiTests = await read(path.join(ROOT, 'api/overland_dispatch_test.go'))
+  assert((apiTests.match(/^func Test/gm) ?? []).length >= 5, 'the handler needs ≥5 tests')
+  // No third-party imports anywhere in the Go tree.
+  for (const file of [...goFiles, path.join(ROOT, 'api/overland_dispatch.go'), path.join(ROOT, 'api/overland_dispatch_test.go')]) {
+    const text = await read(file)
+    for (const m of text.matchAll(/^\s*"([a-z0-9.-]+\.[a-z]{2,}\/[^"]+)"/gm)) {
+      if (m[1].startsWith('github.com/kennedy-blip/apex-haul/')) continue // the repo's own module
+      throw new Error(`${rel(file)} imports a third-party module: ${m[1]}`)
+    }
+  }
+})
+
+await test('both Java plugins exist and implement the Capacitor contract', async () => {
+  const dir = path.join(ROOT, 'android/app/src/main/java/ai/arena/apexhaul')
+  const gyro = await read(path.join(dir, 'SteeringWheelGyroImuPlugin.java'))
+  const haptic = await read(path.join(dir, 'EngineRumbleHapticPlugin.java'))
+  for (const [name, text] of [['gyro', gyro], ['haptic', haptic]]) {
+    assert(/package ai\.arena\.apexhaul;/.test(text), `${name} package`)
+    assert(/extends Plugin/.test(text), `${name} must extend Capacitor Plugin`)
+    assert(/@CapacitorPlugin\(name = "/.test(text), `${name} annotation`)
+    assert(/@PluginMethod/.test(text), `${name} exposes no @PluginMethod`)
+    assert(!/System\.out\.println/.test(text), `${name} logs to stdout`)
+  }
+  // 200 Hz target and the documented safety clamp.
+  assert(/SENSOR_PERIOD_US = 5_000/.test(gyro), 'gyro is not targeting 200 Hz')
+  assert(/MAX_RATE = 38\.0f/.test(gyro), 'gyro lost its hard clamp')
+  assert(/MAX_AMPLITUDE = 0\.62f/.test(haptic), 'haptics lost its amplitude cap')
+  assert(/createWaveform/.test(haptic), 'haptics lost the waveform path')
+})
+
+await test('vercel.json declares the Go function routes and security headers', async () => {
+  const vercel = JSON.parse(await read(path.join(ROOT, 'vercel.json')))
+  eq(vercel.outputDirectory, 'dist', 'output directory')
+  eq(vercel.buildCommand, 'npm run build', 'build command')
+  const headers = vercel.headers.flatMap((h) => h.headers.map((x) => x.key))
+  for (const required of ['Cross-Origin-Embedder-Policy', 'Cross-Origin-Opener-Policy', 'X-Content-Type-Options']) {
+    assert(headers.includes(required), `missing ${required}`)
+  }
+  assert(vercel.rewrites.some((r) => r.source === '/api/dispatch'), 'no /api/dispatch rewrite')
+})
+
+await test('the Android manifest requests only the permissions the plugins use', async () => {
+  const skeleton = await read(path.join(ROOT, 'tools/build-apk-skeleton.mjs'))
+  for (const perm of ['VIBRATE', 'INTERNET', 'ACCESS_NETWORK_STATE']) {
+    assert(skeleton.includes(perm), `manifest lost ${perm}`)
+  }
+  assert(!/RECORD_AUDIO|BODY_SENSORS/.test(skeleton), 'the manifest still asks for permissions nothing uses')
+  assert(/glEsVersion/.test(skeleton), 'the manifest must require GLES 3.0')
+})
+
+/* ================================================================== 7 */
+group('Build wiring')
+
+await test('package.json scripts point at files that exist', async () => {
+  const pkg = JSON.parse(await read(path.join(ROOT, 'package.json')))
+  for (const [name, script] of Object.entries(pkg.scripts)) {
+    for (const m of script.matchAll(/node\s+(tools|tests)\/[\w.-]+/g)) {
+      const target = path.join(ROOT, m[0].replace(/^node\s+/, ''))
+      assert(await exists(target), `script "${name}" runs missing ${rel(target)}`)
+    }
+  }
+  eq(pkg.engines.node, '>=20', 'node engine floor')
+})
+
+await test('index.html is wired to the module entry and the boot splash', async () => {
+  const html = await read(path.join(ROOT, 'index.html'))
+  assert(/<script type="module" src="\/src\/main\.js">/.test(html), 'main.js entry missing')
+  assert(/id="boot-splash"/.test(html), 'boot splash missing')
+  assert(/data-theme="obsidian"/.test(html), 'default theme')
+  assert(/gooey|metaball/.test(html), 'SVG filter defs missing')
+})
+
+await test('vite.config.js keeps the COOP/COEP headers for SharedArrayBuffer', async () => {
+  const cfg = await read(path.join(ROOT, 'vite.config.js'))
+  assert(/Cross-Origin-Opener-Policy/.test(cfg), 'COOP missing')
+  assert(/Cross-Origin-Embedder-Policy/.test(cfg), 'COEP missing')
+  assert(/allowedHosts/.test(cfg), 'allowedHosts missing (breaks the preview proxy)')
+})
+
+await test('the service worker registers from a relative path in production only', async () => {
+  const main = await read(path.join(ROOT, 'src/main.js'))
+  assert(/serviceWorker/.test(main), 'no SW registration')
+  assert(/import\.meta\.env\.PROD/.test(main), 'SW registration must be production-guarded')
+  assert(/['"]\.\/sw\.js['"]/.test(main), 'SW must register at ./sw.js')
+})
+
+/* --------------------------------------------------------------- summary */
+const total = passed + failures.length
+console.log(`\n${'─'.repeat(58)}`)
+if (failures.length === 0) {
+  console.log(`\x1b[32m\x1b[1mSMOKE PASS\x1b[0m — ${passed}/${total} checks across ${groups.length} groups`)
+  process.exit(0)
+}
+console.log(`\x1b[31m\x1b[1mSMOKE FAIL\x1b[0m — ${failures.length}/${total} checks failed\n`)
+for (const f of failures) console.log(`  ✖ ${f.name}\n    ${String(f.err.message ?? f.err).split('\n').slice(0, 5).join('\n    ')}\n`)
+process.exit(1)

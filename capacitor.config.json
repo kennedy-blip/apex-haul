@@ -1,0 +1,21 @@
+{
+  "appId": "com.apexhaul.overland",
+  "appName": "APEX-HAUL OVERLAND",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false,
+    "minWebViewVersion": 60
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchAutoHide": true,
+      "backgroundColor": "#070B14"
+    }
+  }
+}

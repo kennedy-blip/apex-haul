@@ -1,0 +1,248 @@
+name: Build & Bundle APK
+
+# Builds the signed Android package for APEX-HAUL: OVERLAND.
+#
+# Three jobs, in order:
+#   1. `verify`  — the web gate: engine contract, jsdom integration walk, smoke.
+#   2. `bundle`  — Capacitor sync + Gradle assembleRelease → signed .apk.
+#   3. `publish` — stage the artifact + sha256 + manifest the PWA downloads.
+#
+# The signed APK is only produced when the signing secrets are present. Without
+# them the workflow still runs and uploads an *unsigned* debug artifact so a fork
+# can verify the project compiles — it simply never touches the release path.
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'public/**'
+      - 'android/**'
+      - 'tests/**'
+      - 'tools/**'
+      - 'capacitor.config.json'
+      - 'package.json'
+      - '.github/workflows/build-and-bundle-apk.yml'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'Publish the artifact to public/downloads'
+        type: boolean
+        default: false
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+  packages: read
+
+env:
+  NODE_VERSION: '20'
+  JAVA_VERSION: '17'
+  GRADLE_OPTS: '-Dorg.gradle.jvmargs=-Xmx3g -Dorg.gradle.daemon=false'
+
+jobs:
+  # ---------------------------------------------------------------------------
+  verify:
+    name: Verify the web build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Engine contract
+        run: node tests/engines.test.mjs
+
+      - name: Build the jsdom mount harness
+        run: npx vite build --config tests/client/vite.config.js
+
+      - name: jsdom integration walk
+        run: node tests/dom.test.mjs
+
+      - name: Smoke (source hygiene, parity, shaders, artifacts)
+        run: node tests/smoke.mjs
+
+      - name: Production build
+        run: npm run build
+
+      - name: Bundle the APK payload (preview path)
+        run: npm run apk:bundle
+
+      - name: Verify the APK sidecar
+        run: node tools/bundle-apk.mjs --check
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-dist
+          path: |
+            dist
+            public/downloads
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  bundle:
+    name: Assemble the Android package
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build the web payload
+        run: npm run build
+
+      - name: Scaffold the Android project
+        # Only the two hand-written Java plugins are tracked under android/.
+        # `cap add android` writes the full Gradle project, so stash the plugins
+        # first and restore them afterwards.
+        run: |
+          PLUGINS=android/app/src/main/java/ai/arena/apexhaul
+          STASH="$RUNNER_TEMP/apex-plugins"
+          mkdir -p "$STASH"
+          cp -v "$PLUGINS"/*.java "$STASH"/ 2>/dev/null || true
+          if [ ! -f android/gradle/wrapper/gradle-wrapper.properties ]; then
+            npx cap add android
+          fi
+          mkdir -p "$PLUGINS"
+          cp -v "$STASH"/*.java "$PLUGINS"/ 2>/dev/null || true
+          npx cap sync android
+
+      - name: Register the native plugins in MainActivity
+        run: |
+          MAIN=$(find android/app/src/main/java -name MainActivity.java | head -1)
+          echo "patching $MAIN"
+          node tools/patch-mainactivity.mjs "$MAIN"
+
+      - name: Decode the release keystore
+        id: keystore
+        if: ${{ secrets.APEX_KEYSTORE_BASE64 != '' }}
+        env:
+          KEYSTORE_B64: ${{ secrets.APEX_KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/apex-release.jks"
+          echo "path=$RUNNER_TEMP/apex-release.jks" >> "$GITHUB_OUTPUT"
+
+      - name: Gradle assembleRelease (signed)
+        id: signed
+        if: ${{ steps.keystore.outputs.path != '' }}
+        working-directory: android
+        env:
+          APEX_KEYSTORE_PATH: ${{ steps.keystore.outputs.path }}
+          APEX_KEYSTORE_PASSWORD: ${{ secrets.APEX_KEYSTORE_PASSWORD }}
+          APEX_KEY_ALIAS: ${{ secrets.APEX_KEY_ALIAS }}
+          APEX_KEY_PASSWORD: ${{ secrets.APEX_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Gradle assembleDebug (unsigned fallback)
+        if: ${{ steps.keystore.outputs.path == '' }}
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug --no-daemon --stacktrace
+
+      - name: Stage the release artifact
+        run: |
+          mkdir -p dist-apk/app/build/outputs/apk/release
+          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
+            cp android/app/build/outputs/apk/release/app-release.apk dist-apk/app/build/outputs/apk/release/
+          elif [ -f android/app/build/outputs/apk/debug/app-debug.apk ]; then
+            cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/app/build/outputs/apk/release/app-release.apk
+          fi
+
+      - name: Bundle + hash the public artifact
+        run: node tools/bundle-apk.mjs
+
+      - name: Read the artifact manifest
+        id: manifest
+        run: |
+          node -e "const m=require('./public/downloads/download-manifest.json');console.log('sha='+m.sha256);console.log('bytes='+m.bytes);console.log('source='+m.source)" | tee -a "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: apex-haul-overland-apk
+          path: |
+            public/downloads/*.apk
+            public/downloads/*.sha256
+            public/downloads/download-manifest.json
+          retention-days: 30
+
+  # ---------------------------------------------------------------------------
+  publish:
+    name: Publish the download
+    needs: [verify, bundle]
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: apex-haul-overland-apk
+          path: downloads
+
+      - name: Verify the artifact before publishing
+        run: |
+          cd downloads
+          ls -la
+          sha256sum -c ./*.sha256
+
+      - name: Attach to the release
+        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/heads/main')
+        with:
+          tag_name: overland-v1.0.0
+          name: APEX-HAUL OVERLAND v1.0.0
+          body: |
+            ## APEX-HAUL: OVERLAND — build 36
+
+            Signed Android package for the `1.0.0-build.36` web build.
+
+            | | |
+            |---|---|
+            | Package | `com.apexhaul.overland` |
+            | Version | `1.0.0` (code 10036) |
+            | minSdk / targetSdk | 24 / 34 |
+            | ABI | arm64-v8a, armeabi-v7a |
+            | Artifact | `apex-haul-overland-v1.0.0.apk` |
+
+            The SHA-256 in `download-manifest.json` is the same digest the in-app
+            “Verify” button recomputes with WebCrypto.
+
+            Both native plugins (200 Hz gyro fusion, firing-frequency haptics) are
+            compiled in; on any device without a gyroscope the cockpit keeps the
+            `[SIMULATOR ACTIVE]` badge and stays fully playable.
+          files: |
+            downloads/*.apk
+            downloads/*.sha256
+            downloads/download-manifest.json
+          draft: false
+          prerelease: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

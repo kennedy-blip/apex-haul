@@ -1,0 +1,46 @@
+{
+  "name": "apex-haul-overland",
+  "private": true,
+  "version": "1.0.0",
+  "description": "APEX-HAUL: OVERLAND \u2014 60 FPS WebGL2 3D open-world off-road heavy truck, articulated 18-wheeler & 4x4 rally simulator with deformable terramechanics, Pacejka tire physics, hydraulic crane & winch recovery.",
+  "type": "module",
+  "author": "Apex Haul Heavy Simulation Division",
+  "license": "MIT",
+  "keywords": [
+    "webgl2",
+    "simulation",
+    "off-road",
+    "truck",
+    "pacejka",
+    "terramechanics",
+    "vue"
+  ],
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build && node tools/precache-manifest.mjs",
+    "preview": "vite preview --host 0.0.0.0 --port 4173",
+    "smoke": "node tests/smoke.mjs",
+    "cap:sync": "cap sync android",
+    "apk:bundle": "node tools/bundle-apk.mjs",
+    "apk:skeleton": "node tools/build-apk-skeleton.mjs",
+    "precache": "node tools/precache-manifest.mjs",
+    "test:engines": "node tests/engines.test.mjs",
+    "test:dom": "vite build --config tests/client/vite.config.js && node tests/dom.test.mjs",
+    "test": "node tests/engines.test.mjs && npm run test:dom && node tests/smoke.mjs"
+  },
+  "dependencies": {
+    "vue": "^3.5.13"
+  },
+  "devDependencies": {
+    "@capacitor/android": "^6.2.0",
+    "@capacitor/cli": "^6.2.0",
+    "@capacitor/core": "^6.2.0",
+    "@vitejs/plugin-vue": "^5.2.1",
+    "fake-indexeddb": "^6.2.8",
+    "jsdom": "^31.0.1",
+    "vite": "^5.4.11"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}

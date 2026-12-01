@@ -1,0 +1,10 @@
+[build]
+# Keep artifacts inside the crate so the repo root stays clean.
+target-dir = "target"
+
+[target.wasm32-unknown-unknown]
+rustflags = ["-C", "link-arg=-zstack-size=131072"]
+
+[alias]
+# One-shot WASM package for the PWA: `cargo wasm-pack-local`
+wasm-pack-local = "build --release --target wasm32-unknown-unknown --features wasm"

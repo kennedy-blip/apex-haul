@@ -1,0 +1,53 @@
+[package]
+name = "apex_overland"
+version = "1.0.0"
+edition = "2021"
+rust-version = "1.75"
+authors = ["Apex Haul Heavy Simulation Division"]
+description = "APEX-HAUL: OVERLAND — Pacejka Magic Formula tyre model, Bekker-Wong terramechanics and the articulated fifth-wheel chassis solver, compiled to WebAssembly and to a native cdylib."
+license = "MIT"
+repository = "https://github.com/kennedy-blip/apex-haul"
+readme = "README.md"
+keywords = ["pacejka", "terramechanics", "off-road", "simulation", "wasm"]
+categories = ["simulation", "wasm"]
+
+[lib]
+name = "apex_overland"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Zero runtime dependencies: the crate is pure `std` + `core::f32` maths so it
+# builds for wasm32-unknown-unknown with no allocator surprises.
+serde = { version = "1.0", features = ["derive"], optional = true }
+serde_json = { version = "1.0", optional = true }
+
+[features]
+default = []
+# Enables the JSON bridge used by the Go serverless planner and the JS harness.
+json = ["dep:serde", "dep:serde_json"]
+# Enables the wasm-bindgen shims. Off by default so `cargo build` needs no
+# extra toolchain; the Vite/Vercel build never compiles this crate at all.
+wasm = ["dep:wasm-bindgen"]
+
+[dependencies.wasm-bindgen]
+version = "0.2"
+optional = true
+
+[dev-dependencies]
+approx = "0.5"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+[[example]]
+name = "bench_pacejka"
+path = "examples/bench_pacejka.rs"
+
+[[bench]]
+name = "dispatch_planner"
+path = "benches/dispatch_planner.rs"
+harness = false

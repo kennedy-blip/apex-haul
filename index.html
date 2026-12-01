@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en" data-theme="obsidian">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#070B14" />
+    <meta
+      name="description"
+      content="APEX-HAUL: OVERLAND — a 60 FPS WebGL2 3D open-world off-road heavy truck, articulated 18-wheeler, crane and winch recovery simulator with deformable mud/snow terramechanics and Pacejka tire physics."
+    />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="color-scheme" content="dark light" />
+    <title>APEX-HAUL: OVERLAND — Heavy Off-Road Simulator</title>
+    <link rel="manifest" href="./manifest.webmanifest" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23070B14'/%3E%3Cpath d='M9 39h34l7-14h-9l-5 8H20l-6 6z' fill='%23F59E0B'/%3E%3Ccircle cx='21' cy='43' r='6' fill='%2300F0FF'/%3E%3Ccircle cx='43' cy='43' r='6' fill='%2300F0FF'/%3E%3Cpath d='M50 21l6 4-6 4z' fill='%23F43F5E'/%3E%3C/svg%3E"
+    />
+    <style>
+      /* Pre-paint splash so the simulator never shows a white flash. */
+      html,
+      body {
+        margin: 0;
+        background: #070b14;
+        color: #e2e8f0;
+        font-family: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+        overscroll-behavior: none;
+      }
+      #boot-splash {
+        position: fixed;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        z-index: 9999;
+        background:
+          radial-gradient(1200px 700px at 50% 30%, #12203a 0%, #070b14 62%, #04070d 100%);
+        transition: opacity 0.55s ease, visibility 0.55s;
+      }
+      #boot-splash.done {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      .boot-card {
+        text-align: center;
+        padding: 34px 44px;
+        border-radius: 22px;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        background: rgba(10, 16, 28, 0.72);
+        box-shadow: 0 30px 80px rgba(0, 0, 0, 0.55);
+        backdrop-filter: blur(18px);
+      }
+      .boot-title {
+        font-size: 26px;
+        letter-spacing: 0.34em;
+        font-weight: 800;
+        margin: 0 0 6px;
+        background: linear-gradient(92deg, #f59e0b, #00f0ff 70%, #f43f5e);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .boot-sub {
+        font-size: 11px;
+        letter-spacing: 0.28em;
+        color: #7c8ba1;
+        text-transform: uppercase;
+        margin: 0 0 20px;
+      }
+      .boot-bar {
+        width: 260px;
+        height: 4px;
+        margin: 0 auto;
+        border-radius: 99px;
+        background: rgba(148, 163, 184, 0.16);
+        overflow: hidden;
+      }
+      .boot-bar i {
+        display: block;
+        height: 100%;
+        width: 38%;
+        border-radius: inherit;
+        background: linear-gradient(90deg, #f59e0b, #00f0ff);
+        animation: boot-slide 1.15s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      @keyframes boot-slide {
+        0% {
+          transform: translateX(-110%);
+        }
+        100% {
+          transform: translateX(290%);
+        }
+      }
+      .boot-note {
+        margin-top: 16px;
+        font-size: 10px;
+        letter-spacing: 0.18em;
+        color: #54637a;
+        text-transform: uppercase;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .boot-bar i {
+          animation-duration: 3s;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="boot-splash" role="status" aria-live="polite">
+      <div class="boot-card">
+        <h1 class="boot-title">APEX-HAUL</h1>
+        <p class="boot-sub">Overland &middot; Heavy Simulation Division</p>
+        <div class="boot-bar"><i></i></div>
+        <p class="boot-note">Booting WebGL2 terramechanics core&hellip;</p>
+      </div>
+    </div>
+
+    <!-- Gooey metaball dock filter, film-grain turbulence and frosted-glass dispersion defs -->
+    <svg class="svg-defs" aria-hidden="true" focusable="false" width="0" height="0">
+      <defs>
+        <filter id="gooey-metaball">
+          <feGaussianBlur in="SourceGraphic" stdDeviation="7" result="blur" />
+          <feColorMatrix
+            in="blur"
+            mode="matrix"
+            values="1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 26 -12"
+            result="goo"
+          />
+          <feBlend in="SourceGraphic" in2="goo" />
+        </filter>
+        <filter id="glass-refraction">
+          <feTurbulence type="fractalNoise" baseFrequency="0.009 0.014" numOctaves="2" seed="7" result="noise" />
+          <feGaussianBlur in="noise" stdDeviation="1.4" result="softNoise" />
+          <feDisplacementMap
+            in="SourceGraphic"
+            in2="softNoise"
+            scale="7"
+            xChannelSelector="R"
+            yChannelSelector="G"
+          />
+        </filter>
+        <filter id="hud-film-grain">
+          <feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="3" stitchTiles="stitch" seed="11" />
+          <feColorMatrix type="saturate" values="0" />
+        </filter>
+        <linearGradient id="gauge-arc-gradient" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0%" stop-color="var(--accent-traction, #00f0ff)" />
+          <stop offset="62%" stop-color="var(--accent-amber, #f59e0b)" />
+          <stop offset="100%" stop-color="var(--accent-danger, #f43f5e)" />
+        </linearGradient>
+      </defs>
+    </svg>
+
+    <div id="app"></div>
+
+    <noscript>
+      <div style="padding: 40px; text-align: center; color: #f59e0b; font-family: system-ui">
+        APEX-HAUL: OVERLAND requires JavaScript + WebGL2 to simulate the heavy-haul physics core.
+      </div>
+    </noscript>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
