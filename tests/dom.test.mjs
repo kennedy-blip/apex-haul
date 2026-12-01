@@ -402,8 +402,17 @@ if (failed.length) {
   console.log('\nFailures:')
   for (const f of failed) console.log(`  ✖ ${f.name}\n     ${f.err.stack?.split('\n').slice(0, 3).join('\n     ')}`)
 }
-if (errors.length) {
+// jsdom cannot navigate, and the APK download is deliberately an anchor click.
+// That single notice is expected; counting it in the exit code made the whole
+// run fail in CI while every check (including the error-budget check, which
+// already filters it) reported green.
+const jsdomNoise = /Not implemented: navigation to another Document/
+const realErrors = errors.filter((e) => !jsdomNoise.test(e))
+if (realErrors.length) {
   console.log('\nConsole errors:')
-  for (const e of errors.slice(0, 8)) console.log(`  ! ${e.split('\n').slice(0, 2).join('\n    ')}`)
+  for (const e of realErrors.slice(0, 8)) console.log(`  ! ${e.split('\n').slice(0, 2).join('\n    ')}`)
 }
-process.exit(failed.length === 0 && errors.length === 0 ? 0 : 1)
+if (realErrors.length !== errors.length) {
+  console.log(`\n(ignored ${errors.length - realErrors.length} jsdom navigation notice — the download button is an <a download> on purpose)`)
+}
+process.exit(failed.length === 0 && realErrors.length === 0 ? 0 : 1)
