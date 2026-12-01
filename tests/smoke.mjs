@@ -429,6 +429,14 @@ await test('the download manifest describes a real, reachable artifact', async (
     assert(downloadManifest.mirror.endsWith(`/${downloadManifest.file}`), 'mirror filename does not match the manifest')
     assert(/\/releases\/tag\/overland-v/.test(downloadManifest.release ?? ''), 'the manifest should name its release')
     assert(downloadManifest.signed === true, 'a release-backed manifest must say it is a signed build')
+    // Which key signed it is not optional information: a CI-generated throwaway
+    // key installs fine but cannot update an install shipped under another key.
+    // A manifest that says only "signed" invites the reader to assume the
+    // maintainer's release key.
+    assert(
+      ['release', 'ephemeral'].includes(downloadManifest.signing),
+      `a release-backed manifest must name its signing key, got ${JSON.stringify(downloadManifest.signing)}`,
+    )
   }
 })
 

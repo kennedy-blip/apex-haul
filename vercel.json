@@ -33,8 +33,21 @@
       ]
     },
     {
+      "source": "/downloads/(.*)",
+      "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=0, must-revalidate"
+        }
+      ]
+    },
+    {
       "source": "/downloads/(.*)\\.apk",
       "headers": [
+        {
+          "key": "Cache-Control",
+          "value": "public, max-age=604800"
+        },
         {
           "key": "Content-Type",
           "value": "application/vnd.android.package-archive"

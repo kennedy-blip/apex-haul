@@ -51,6 +51,10 @@ const qrSvg = ref('')
 // What the CDN actually served: 'signed' (Gradle release), 'preview' (bundled
 // here by tools/bundle-apk.mjs) or 'memzip' (built in the browser).
 const remoteKind = ref('')
+// Which key signed the published package. `release` is the maintainer's key;
+// `ephemeral` is the throwaway key CI generates when no signing secret exists —
+// it installs normally but cannot be used to update a differently-signed install.
+const remoteSigning = ref('')
 const remoteManifest = ref(null)
 const errorMsg = ref('')
 
@@ -345,9 +349,13 @@ async function checkRemote() {
     remoteUrl.value = manifest.mirror
     remoteOrigin.value = 'release'
     remoteKind.value = 'signed'
+    remoteSigning.value = manifest.signing ?? ''
     source.value = 'remote'
     sizeBytes.value = Number(manifest.bytes ?? 0)
-    statusLine.value = `Signed release ${manifest.version ?? props.version} · ${sizeLabel.value} — verified build ${manifest.buildId ?? ''}`.trim()
+    statusLine.value =
+      remoteSigning.value === 'ephemeral'
+        ? `Release build ${manifest.version ?? props.version} · ${sizeLabel.value} — signed with a CI key`
+        : `Signed release ${manifest.version ?? props.version} · ${sizeLabel.value} — verified build ${manifest.buildId ?? ''}`
     return true
   }
 
@@ -483,6 +491,7 @@ function reset() {
   // changed or the user wanted a fresh in-browser build.
   source.value = ''
   remoteKind.value = ''
+  remoteSigning.value = ''
   remoteManifest.value = null
   remoteOrigin.value = 'cdn'
   remoteUrl.value = APK_PATH
@@ -518,9 +527,27 @@ const steps = computed(() => [
 
 let autoTimer = null
 onMounted(() => {
-  // Pre-build after a beat so the download button is instantly live.
-  autoTimer = setTimeout(() => {
-    if (phase.value === 'idle') build()
+  // Resolve the published package first: when the manifest points at the GitHub
+  // release there is nothing to build and the button should already be live.
+  // Without this the modal only ever reached the release through `build()`, so
+  // the Source row and the signing notice stayed blank until a click — and the
+  // in-memory fallback fired unnecessarily while the real APK was one fetch away.
+  autoTimer = setTimeout(async () => {
+    if (phase.value !== 'idle') return
+    phase.value = 'probing'
+    let resolved = false
+    try {
+      resolved = await checkRemote()
+    } catch {
+      resolved = false
+    }
+    if (resolved) {
+      phase.value = 'ready'
+      return
+    }
+    // Nothing published: build the in-memory container so the button still works.
+    phase.value = 'idle'
+    build()
   }, 700)
 })
 onBeforeUnmount(() => {
@@ -570,7 +597,9 @@ onBeforeUnmount(() => {
               <strong>{{
                 source === 'remote'
                   ? remoteOrigin === 'release'
-                    ? 'Signed GitHub release'
+                    ? remoteSigning === 'ephemeral'
+                      ? 'GitHub release (CI-signed)'
+                      : 'Signed GitHub release'
                     : remoteKind === 'preview'
                       ? 'Preview bundle (this deployment)'
                       : 'Signed build (this deployment)'
@@ -598,10 +627,24 @@ onBeforeUnmount(() => {
             straight to that asset instead.
           </p>
 
-          <p v-if="remoteKind === 'signed' && remoteOrigin === 'release'" class="apk__notice apk__notice--ok">
+          <p
+            v-if="remoteKind === 'signed' && remoteOrigin === 'release' && remoteSigning !== 'ephemeral'"
+            class="apk__notice apk__notice--ok"
+          >
             ✅ <b>Signed release.</b> This is the Gradle <code>assembleRelease</code> build, uploaded by CI to the
             <code>overland-v1.0.0</code> GitHub release. The SHA-256 below is the same digest the release's
             <code>.sha256</code> sidecar carries, so it can be checked independently of this page.
+          </p>
+
+          <p
+            v-else-if="remoteKind === 'signed' && remoteOrigin === 'release'"
+            class="apk__notice apk__notice--ok"
+          >
+            ✅ <b>Installable release build.</b> Gradle <code>assembleRelease</code>, published by CI to the
+            <code>overland-v1.0.0</code> GitHub release. It is signed with a <b>throwaway key generated during the
+            build</b> — no maintainer signing key is configured for this repository — so it installs and updates
+            against builds from the same release, but a future build signed with a different key will not update it
+            in place (uninstall first). The SHA-256 below matches the release's <code>.sha256</code> sidecar.
           </p>
 
           <p class="apk__legal">

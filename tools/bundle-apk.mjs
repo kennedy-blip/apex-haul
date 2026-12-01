@@ -334,6 +334,19 @@ async function main() {
     buildId: APP.buildId,
     source,
     installable: source === 'gradle',
+    // A Gradle release APK is always signed (the workflow refuses unsigned ones).
+    // `signing` distinguishes the maintainer's release key from the throwaway key
+    // CI generates when no secrets exist — an ephemeral key installs fine but
+    // cannot be used to update an install shipped under a different key.
+    signed: source === 'gradle',
+    ...(source === 'gradle' ? { signing: process.env.APEX_SIGNING || 'release' } : {}),
+    ...(process.env.APEX_SIGNING === 'ephemeral'
+      ? {
+          signingNote:
+            'Signed with a throwaway key generated in CI: installs normally, but a ' +
+            'later build signed with a different key cannot update it in place.',
+        }
+      : {}),
     generatedAt: new Date().toISOString(),
     mirror: `https://apex-haul.vercel.app/downloads/${path.basename(outFile)}`,
   }

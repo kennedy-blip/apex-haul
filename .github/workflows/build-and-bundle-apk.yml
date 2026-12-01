@@ -141,6 +141,20 @@ jobs:
           echo "patching $MAIN"
           node tools/patch-mainactivity.mjs "$MAIN"
 
+      - name: Wire release signing into the generated Gradle project
+        # `cap add android` emits a release build type with no signingConfig, so
+        # `assembleRelease` would hand us `app-release-unsigned.apk`. This makes
+        # the build type read the keystore from the environment and pins the
+        # version metadata the download manifest advertises.
+        env:
+          APEX_KEYSTORE_PATH: ${{ secrets.APEX_KEYSTORE_BASE64 != '' && format('{0}/apex-release.jks', runner.temp) || format('{0}/apex-ephemeral.jks', runner.temp) }}
+          APEX_KEYSTORE_PASSWORD: ${{ secrets.APEX_KEYSTORE_PASSWORD || 'ephemeral' }}
+          APEX_KEY_ALIAS: ${{ secrets.APEX_KEY_ALIAS || 'apex-ephemeral' }}
+          APEX_KEY_PASSWORD: ${{ secrets.APEX_KEY_PASSWORD || 'ephemeral' }}
+          APEX_VERSION_CODE: '10036'
+          APEX_VERSION_NAME: '1.0.0'
+        run: node tools/patch-gradle-signing.mjs android/app/build.gradle
+
       - name: Decode the release keystore
         id: keystore
         # `secrets` is not an allowed context inside `if:` (GitHub rejects the
@@ -170,20 +184,78 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --no-daemon --stacktrace
 
-      - name: Gradle assembleDebug (unsigned fallback)
+      - name: Generate an ephemeral signing key (no secrets on this repo)
+        # A debug APK is NOT shippable: AGP stamps `android:testOnly="true"` into
+        # it and Android refuses to install it on a real device without `adb
+        # install -t`. So the no-secrets path still builds a *release* APK — just
+        # signed with a throwaway key generated on this runner. That APK installs
+        # normally; it simply cannot be updated by a differently-signed build
+        # later. The manifest says exactly that.
+        if: ${{ steps.keystore.outputs.path == '' }}
+        id: ephemeral
+        run: |
+          set -euo pipefail
+          STORE="$RUNNER_TEMP/apex-ephemeral.jks"
+          keytool -genkeypair -v -keystore "$STORE" -storetype PKCS12 \
+            -alias apex-ephemeral -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass ephemeral -keypass ephemeral \
+            -dname "CN=APEX-HAUL OVERLAND, OU=Overland CI, O=Apex Haul, L=Runner, ST=CI, C=KE"
+          echo "path=$STORE" >> "$GITHUB_OUTPUT"
+
+      - name: Gradle assembleRelease (ephemeral key)
         if: ${{ steps.keystore.outputs.path == '' }}
         working-directory: android
+        env:
+          APEX_KEYSTORE_PATH: ${{ steps.ephemeral.outputs.path }}
+          APEX_KEYSTORE_PASSWORD: ephemeral
+          APEX_KEY_ALIAS: apex-ephemeral
+          APEX_KEY_PASSWORD: ephemeral
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Refuse to publish a test-only package
+        # AGP writes `android:testOnly="true"` into debug APKs and Android then
+        # rejects them on a real device ("INSTALL_FAILED_TEST_ONLY"). `assembleRelease`
+        # must have produced a signed, non-testOnly package or there is nothing to ship.
+        working-directory: android
+        run: |
+          set -euo pipefail
+          APK=app/build/outputs/apk/release/app-release.apk
+          if [ ! -f "$APK" ]; then
+            echo "::error::expected a signed $APK — assembleRelease produced an unsigned or missing artifact"
+            find app/build/outputs/apk -name '*.apk' -print || true
+            exit 1
+          fi
+          if unzip -p "$APK" AndroidManifest.xml | strings | grep -q 'testOnly'; then
+            echo "::error::$APK is marked testOnly — it would not install on a device"
+            exit 1
+          fi
+          echo "✔ $APK is a release package with no testOnly marker"
 
       - name: Stage the release artifact
+        # No debug fallback. Renaming `app-debug.apk` to `app-release.apk` made the
+        # served package look signed while Android would have refused to install
+        # it. If assembleRelease did not produce a package, this job fails.
         run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/release/app-release.apk
+          test -f "$APK" || { echo "::error::no release APK at $APK"; exit 1; }
           mkdir -p dist-apk/app/build/outputs/apk/release
-          if [ -f android/app/build/outputs/apk/release/app-release.apk ]; then
-            cp android/app/build/outputs/apk/release/app-release.apk dist-apk/app/build/outputs/apk/release/
-          elif [ -f android/app/build/outputs/apk/debug/app-debug.apk ]; then
-            cp android/app/build/outputs/apk/debug/app-debug.apk dist-apk/app/build/outputs/apk/release/app-release.apk
+          cp "$APK" dist-apk/app/build/outputs/apk/release/
+          # Record which key signed it so the manifest can be honest about it.
+          APKSIGNER=$(find "$ANDROID_SDK_ROOT/build-tools" -name apksigner | sort -V | tail -1)
+          if "$APKSIGNER" verify --print-certs "$APK" > /tmp/certs.txt 2>&1; then
+            grep -m1 'Signer #1 certificate DN' /tmp/certs.txt || true
+            if grep -q 'CN=APEX-HAUL OVERLAND, OU=Overland CI' /tmp/certs.txt; then
+              echo "APEX_SIGNING=ephemeral" >> "$GITHUB_ENV"
+            else
+              echo "APEX_SIGNING=release" >> "$GITHUB_ENV"
+            fi
+          else
+            echo "::error::apksigner could not verify $APK — refusing to ship it"
+            cat /tmp/certs.txt
+            exit 1
           fi
 
       - name: Bundle + hash the public artifact

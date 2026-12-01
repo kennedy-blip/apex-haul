@@ -308,6 +308,11 @@ await check('the APK modal links to the signed release the manifest describes', 
   // that endpoint, so everything below this line runs the shipping code path —
   // the manifest branch is what a deployed user actually gets.
   const manifest = JSON.parse(await readFile(path.join(__dirname, '..', 'public/downloads/download-manifest.json'), 'utf8'))
+  // Pin the maintainer-key label: the fixture on disk describes the *actual*
+  // published build, which may be CI-signed, and this test is about the branch
+  // where a real release key was used.
+  manifest.signing = 'release'
+  delete manifest.signingNote
   const realFetch = globalThis.fetch
   // jsdom does not implement Response; Node's global is fine because the
   // component only reads .ok, .json() and headers.
@@ -332,11 +337,53 @@ await check('the APK modal links to the signed release the manifest describes', 
     assert.match(sourceRow.textContent, /Signed GitHub release/, `wrong source: ${sourceRow.textContent}`)
   } finally {
     globalThis.fetch = realFetch
+    // Dismiss it: `v-if="ui.modal === 'apk'"` keeps one instance alive, so
+    // leaving it open made the next test assert against this test's state.
+    q('.modal__head button')?.click()
+    await settle(250)
   }
   // The download button must target the release asset, not a same-origin file.
   const target = manifest.mirror
   assert.match(target, /^https:\/\/github\.com\/.+\/releases\/download\/overland-v1\.0\.0\//, 'release asset URL')
   assert.equal(manifest.sha256.length, 64, 'release digest length')
+})
+
+await check('an ephemeral-key release is named as such, not sold as maintainer-signed', async () => {
+  // CI has no signing secret on this repository, so the published APK comes from
+  // a throwaway key. That is honest and installable — but the page must not claim
+  // it carries a maintainer release signature. Same stub shape as above, with the
+  // manifest's `signing` flipped to the value the workflow actually writes.
+  const manifest = JSON.parse(await readFile(path.join(__dirname, '..', 'public/downloads/download-manifest.json'), 'utf8'))
+  const ephemeral = { ...manifest, installable: true, signing: 'ephemeral' }
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async (input) => {
+    const url = typeof input === 'string' ? input : input.url
+    if (url.includes('download-manifest.json')) {
+      return new Response(JSON.stringify(ephemeral), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (url === ephemeral.mirror) {
+      return new Response(null, { status: 200, headers: { 'content-length': String(ephemeral.bytes) } })
+    }
+    return new Response('', { status: 404 })
+  }
+  try {
+    dock('APK')
+    await settle(900)
+    const status = q('.apk__status')?.textContent ?? ''
+    assert.match(status, /CI key/i, `status did not mention the CI key: "${status}"`)
+    const sourceRow = qa('.apk__meta div').find((el) => el.textContent.includes('Source'))
+    assert.match(sourceRow.textContent, /CI-signed/, `wrong source: ${sourceRow.textContent}`)
+    const notice = q('.apk__notice--ok')?.textContent ?? ''
+    assert.match(notice, /throwaway key/i, 'the notice must say the key is throwaway')
+    assert.ok(!/Signed release\./.test(notice), 'an ephemeral build was labelled a signed release')
+    // It must still be presented as installable — refusing to distinguish
+    // "signed with a different key" from "not a real package" would be wrong too.
+    assert.ok(!q('.apk__notice:not(.apk__notice--ok)'), 'an installable build was given a preview warning')
+    dock('APK')
+    await settle(300)
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })
 
 await check('the APK fallback still builds a hashed container when nothing resolves', async () => {
