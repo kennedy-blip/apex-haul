@@ -1,13 +1,13 @@
 {
   "schema": "apex-haul.download/1",
   "file": "apex-haul-overland-v1.0.0.apk",
-  "bytes": 1223965,
-  "sha256": "8d9123b9ceed6256f92cd6fdfc63074026da0881d1dd3fefcc9bb6775ffd754b",
+  "bytes": 617349,
+  "sha256": "aad61e937a79fea0b99d9c248fcf8699e762d6e9c4b488467a29716ed4c8b885",
   "version": "1.0.0",
   "versionCode": 10036,
   "buildId": "1.0.0-build.36",
   "source": "preview",
   "installable": false,
-  "generatedAt": "2026-12-01T04:50:08.337Z",
+  "generatedAt": "2026-12-01T04:59:31.047Z",
   "mirror": "https://apex-haul.vercel.app/downloads/apex-haul-overland-v1.0.0.apk"
 }

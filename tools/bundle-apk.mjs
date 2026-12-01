@@ -199,7 +199,14 @@ async function buildPreview(outFile) {
   const started = Date.now()
   log('📦', `Assembling preview bundle ${path.relative(ROOT, outFile)}`)
 
-  const distFiles = await walk(path.join(ROOT, 'dist'))
+  // `vite build` copies public/ into dist/, so dist/downloads/ holds the APK
+  // from the *previous* run. Walking it would embed that stale artifact inside
+  // the new one — the bundle would grow by exactly one APK every build and each
+  // copy would ship an obsolete download. The web payload is assets + shell
+  // only; the download directory is the output of this script, never its input.
+  const distFiles = (await walk(path.join(ROOT, 'dist'))).filter(
+    (f) => !f.rel.startsWith('downloads/') && !f.rel.endsWith('.apk') && !f.rel.endsWith('.sha256'),
+  )
   if (distFiles.length === 0) {
     throw new Error('dist/ is empty — run `npm run build` before bundling the APK')
   }
