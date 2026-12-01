@@ -1,13 +1,16 @@
 {
   "schema": "apex-haul.download/1",
   "file": "apex-haul-overland-v1.0.0.apk",
-  "bytes": 617349,
-  "sha256": "aad61e937a79fea0b99d9c248fcf8699e762d6e9c4b488467a29716ed4c8b885",
+  "bytes": 4192204,
+  "sha256": "073a2ca675da4917c54ec884f57b27c0754cf7075e641b2a7dbe0722e74be73d",
   "version": "1.0.0",
   "versionCode": 10036,
   "buildId": "1.0.0-build.36",
-  "source": "preview",
-  "installable": false,
-  "generatedAt": "2026-12-01T04:59:31.047Z",
-  "mirror": "https://apex-haul.vercel.app/downloads/apex-haul-overland-v1.0.0.apk"
+  "source": "gradle",
+  "installable": true,
+  "signed": true,
+  "generatedAt": "2026-12-01T05:19:58.290Z",
+  "mirror": "https://github.com/kennedy-blip/apex-haul/releases/download/overland-v1.0.0/apex-haul-overland-v1.0.0.apk",
+  "mirrorSha256": "https://github.com/kennedy-blip/apex-haul/releases/download/overland-v1.0.0/apex-haul-overland-v1.0.0.apk.sha256",
+  "release": "https://github.com/kennedy-blip/apex-haul/releases/tag/overland-v1.0.0"
 }

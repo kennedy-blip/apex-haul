@@ -14,6 +14,7 @@ import { JSDOM } from 'jsdom'
 import { indexedDB as fakeIdb, IDBKeyRange } from 'fake-indexeddb'
 import assert from 'node:assert/strict'
 import path from 'node:path'
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -301,19 +302,63 @@ await check('every language tab renders content (no empty panes)', async () => {
 })
 
 /* -------------------------------------------------------------- 9. APK */
-await check('the APK modal resolves to a real artifact and hashes it', async () => {
-  dock('APK')
-  await settle(4200)
-  const status = q('.apk__status')?.textContent ?? ''
-  assert.ok(status.length > 0, 'no status line')
-  const steps = qa('.apk-step.is-done').length
-  const done = qa('.apk-step').map((el) => `${el.classList.contains('is-done') ? '✓' : '·'} ${el.textContent.trim()}`)
-  const failure = q('.apk__modal .text-danger, .apk__modal p.text-danger, p.text-danger')?.textContent ?? ''
-  assert.ok(steps >= 3, `only ${steps}/5 build steps completed — ${done.join(' | ')} (status: ${status}) (err: ${failure})`)
-  const hash = q('.apk__hash strong')?.textContent ?? ''
-  assert.match(hash, /^[0-9a-f]{32,64}$/i, `bad sha256 "${hash}"`)
-  const size = qa('.apk__meta div')[1]?.textContent ?? ''
-  assert.ok(!/0\.00 MB|undefined|NaN/.test(size), `bad size "${size}"`)
+await check('the APK modal links to the signed release the manifest describes', async () => {
+  // jsdom ships no fetch that resolves against a page URL, and the component
+  // needs one real response: the deployment's download-manifest.json. Stub only
+  // that endpoint, so everything below this line runs the shipping code path —
+  // the manifest branch is what a deployed user actually gets.
+  const manifest = JSON.parse(await readFile(path.join(__dirname, '..', 'public/downloads/download-manifest.json'), 'utf8'))
+  const realFetch = globalThis.fetch
+  // jsdom does not implement Response; Node's global is fine because the
+  // component only reads .ok, .json() and headers.
+  globalThis.fetch = async (input, init) => {
+    const url = typeof input === 'string' ? input : input.url
+    if (url.includes('download-manifest.json')) {
+      return new Response(JSON.stringify(manifest), { status: 200, headers: { 'content-type': 'application/json' } })
+    }
+    if (manifest.installable && url === manifest.mirror) {
+      return new Response(null, { status: 200, headers: { 'content-length': String(manifest.bytes) } })
+    }
+    return new Response('', { status: 404 })
+  }
+  try {
+    dock('APK')
+    await settle(900)
+    const status = q('.apk__status')?.textContent ?? ''
+    assert.match(status, /Signed release|signed/i, `status did not report a signed release: "${status}"`)
+    assert.ok(q('.apk__notice--ok'), 'the signed-release notice is missing')
+    assert.ok(!q('.apk__notice:not(.apk__notice--ok)'), 'a preview warning was shown for a signed build')
+    const sourceRow = qa('.apk__meta div').find((el) => el.textContent.includes('Source'))
+    assert.match(sourceRow.textContent, /Signed GitHub release/, `wrong source: ${sourceRow.textContent}`)
+  } finally {
+    globalThis.fetch = realFetch
+  }
+  // The download button must target the release asset, not a same-origin file.
+  const target = manifest.mirror
+  assert.match(target, /^https:\/\/github\.com\/.+\/releases\/download\/overland-v1\.0\.0\//, 'release asset URL')
+  assert.equal(manifest.sha256.length, 64, 'release digest length')
+})
+
+await check('the APK fallback still builds a hashed container when nothing resolves', async () => {
+  // Same modal, no manifest and no artifact: the in-memory PKZIP path must still
+  // carry the whole interaction, because the button is never allowed to 404.
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response('', { status: 404 })
+  try {
+    click(qa('.modal__foot .btn--ghost')[0]) // Reset
+    await settle(200)
+    click([...w.document.querySelectorAll('.modal__foot .btn--primary')].pop())
+    await settle(4200)
+    const hash = q('.apk__hash strong')?.textContent ?? ''
+    assert.match(hash, /^[0-9a-f]{32,64}$/i, `fallback produced no sha256: "${hash}"`)
+    const steps = qa('.apk-step.is-done').length
+    assert.ok(steps >= 3, `fallback completed only ${steps}/5 steps`)
+    assert.ok(!q('.apk__notice--ok'), 'fallback wrongly claimed a signed release')
+    const sourceRow = qa('.apk__meta div').find((el) => el.textContent.includes('Source'))
+    assert.match(sourceRow.textContent, /in-memory PKZIP/, `fallback source row: ${sourceRow.textContent}`)
+  } finally {
+    globalThis.fetch = realFetch
+  }
 })
 
 await check('closing the APK modal leaves no orphaned overlay', async () => {
@@ -340,8 +385,14 @@ await check('the toast stack reports cockpit state', () => {
 })
 
 await check('the final error budget is still zero', () => {
-  assert.equal(errors.length, 0, errors.slice(0, 4).join('\n'))
-  assert.equal(warnings.length, 0, warnings.slice(0, 4).join('\n'))
+  // jsdom cannot navigate, and the APK button is deliberately an <a download>
+  // click — that is the behaviour under test, not a defect. Filter that one
+  // jsdom notice and keep everything else, including every Vue warning, at zero.
+  const jsdomArtifacts = /Not implemented: navigation to another Document/
+  const appErrors = errors.filter((e) => !jsdomArtifacts.test(e))
+  const appWarnings = warnings.filter((w) => !jsdomArtifacts.test(w))
+  assert.equal(appErrors.length, 0, appErrors.slice(0, 4).join('\n'))
+  assert.equal(appWarnings.length, 0, appWarnings.slice(0, 4).join('\n'))
 })
 
 /* ------------------------------------------------------------- summary */

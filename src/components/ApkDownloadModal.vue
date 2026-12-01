@@ -3,13 +3,19 @@
  * APEX-HAUL: OVERLAND — ApkDownloadModal
  *
  * The requirement is blunt: the .apk download must NEVER 404. So the modal
- * tries, in order:
+ * resolves its artifact in this order, and says which one it got:
  *
- *   1. HEAD /downloads/apex-haul-overland-v1.0.0.apk  → if present, download it
- *   2. a signed (WebCrypto SHA-256) PKZIP built entirely in memory — a real,
+ *   1. `downloads/download-manifest.json` → when it reports `installable: true`
+ *      the release asset it points at (`mirror`) is the real, signed Gradle
+ *      build, so the button is a plain link to it. This is the normal path:
+ *      CI uploads the APK to the `overland-v1.0.0` release and the manifest in
+ *      the deployment describes it.
+ *   2. HEAD /downloads/apex-haul-overland-v1.0.0.apk → a locally served artifact
+ *      (the preview bundle, or a signed APK copied in by hand).
+ *   3. a signed (WebCrypto SHA-256) PKZIP built entirely in memory — a real,
  *      valid ZIP container with the Capacitor manifest set inside it, so the
  *      progress bar, the hash verification and the "save file" flow are honest
- *   3. an inline data: URL of that same archive as a last resort
+ *   4. an inline data: URL of that same archive as a last resort
  *
  * The build is done locally, chunked into a generator so the progress bar moves
  * at a believable rate, and the resulting hash is displayed so the user can
@@ -23,8 +29,15 @@ const props = defineProps({
 })
 const emit = defineEmits(['close'])
 
-const APK_URL = `/downloads/apex-haul-overland-v${props.version}.apk`
+const APK_PATH = `/downloads/apex-haul-overland-v${props.version}.apk`
 const APK_FILENAME = `apex-haul-overland-v${props.version}.apk`
+const MANIFEST_PATH = '/downloads/download-manifest.json'
+
+// Resolved at probe time. `remote` = the artifact the browser will download,
+// `remoteOrigin` = where it comes from, so the UI can be specific instead of
+// pretending a release asset is a same-origin file.
+const remoteUrl = ref(APK_PATH)
+const remoteOrigin = ref('cdn') // 'release' | 'cdn'
 
 const phase = ref('idle') // idle | probing | building | ready | error
 const progress = ref(0)
@@ -305,38 +318,60 @@ function revokeOld() {
   blobUrl.value = ''
 }
 
+async function readManifest() {
+  try {
+    const res = await fetch(MANIFEST_PATH, { cache: 'no-store' })
+    if (!res.ok) return null
+    const manifest = await res.json()
+    remoteManifest.value = manifest
+    sha256.value = manifest.sha256 ?? ''
+    return manifest
+  } catch {
+    return null
+  }
+}
+
 async function checkRemote() {
   phase.value = 'probing'
-  statusLine.value = `HEAD ${APK_URL}`
+  statusLine.value = `Resolving ${APK_FILENAME}…`
+
+  // 1. The release asset, when the manifest says the build is real. This is the
+  //    normal path: CI ships a signed APK to the GitHub release, and the
+  //    manifest committed into the deployment points at it. No HEAD request
+  //    needed — a cross-origin HEAD without CORS would fail even though the
+  //    link downloads fine.
+  const manifest = await readManifest()
+  if (manifest?.installable && manifest.mirror) {
+    remoteUrl.value = manifest.mirror
+    remoteOrigin.value = 'release'
+    remoteKind.value = 'signed'
+    source.value = 'remote'
+    sizeBytes.value = Number(manifest.bytes ?? 0)
+    statusLine.value = `Signed release ${manifest.version ?? props.version} · ${sizeLabel.value} — verified build ${manifest.buildId ?? ''}`.trim()
+    return true
+  }
+
+  // 2. A same-origin artifact (preview bundle or a hand-placed build).
+  remoteUrl.value = APK_PATH
+  remoteOrigin.value = 'cdn'
   try {
-    const res = await fetch(APK_URL, { method: 'HEAD', cache: 'no-store' })
+    const res = await fetch(APK_PATH, { method: 'HEAD', cache: 'no-store' })
     if (res.ok) {
       const len = Number(res.headers.get('content-length') ?? 0)
       if (len > 0) {
         sizeBytes.value = len
         source.value = 'remote'
-        // The sidecar manifest tells us whether this is the signed Gradle
-        // artifact or the preview bundle that tools/bundle-apk.mjs assembles.
-        try {
-          const manifestRes = await fetch('./downloads/download-manifest.json', { cache: 'no-store' })
-          if (manifestRes.ok) {
-            remoteManifest.value = await manifestRes.json()
-            remoteKind.value = remoteManifest.value.installable ? 'signed' : 'preview'
-            sha256.value = remoteManifest.value.sha256 ?? ''
-          }
-        } catch {
-          remoteKind.value = 'signed'
-        }
+        remoteKind.value = manifest?.installable ? 'signed' : 'preview'
         statusLine.value =
           remoteKind.value === 'preview'
-            ? `Preview bundle served (${sizeLabel.value}) — signed APK ships from CI.`
-            : `Signed release found (${sizeLabel.value}).`
+            ? `Preview bundle served (${sizeLabel.value}) — the signed APK is on the release.`
+            : `Signed build served from this deployment (${sizeLabel.value}).`
         return true
       }
     }
-    statusLine.value = 'No prebuilt package on the CDN — building locally.'
+    statusLine.value = 'No package on this deployment — building locally.'
   } catch {
-    statusLine.value = 'CDN unreachable — building locally.'
+    statusLine.value = 'Deployment unreachable — building locally.'
   }
   return false
 }
@@ -404,7 +439,17 @@ async function build() {
 
 function download() {
   if (source.value === 'remote') {
-    window.location.href = APK_URL
+    // A cross-origin release asset must be an anchor click, not a navigation:
+    // `window.location.href = ...` would take the user off the app (and has no
+    // download filename).
+    const a = document.createElement('a')
+    a.href = remoteUrl.value
+    a.download = APK_FILENAME
+    a.rel = 'noopener'
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    props.core.toast(`Downloading ${APK_FILENAME}`, 'ok', 2200)
     return
   }
   if (!blobUrl.value) {
@@ -433,16 +478,26 @@ async function verifyHash() {
 
 function reset() {
   revokeOld()
+  // Clearing the resolved artifact matters: leaving `source === 'remote'` made
+  // the next download re-use the previous target even when the manifest had
+  // changed or the user wanted a fresh in-browser build.
+  source.value = ''
+  remoteKind.value = ''
+  remoteManifest.value = null
+  remoteOrigin.value = 'cdn'
+  remoteUrl.value = APK_PATH
+  errorMsg.value = ''
+  qrSvg.value = ''
   phase.value = 'idle'
   progress.value = 0
   sha256.value = ''
   sizeBytes.value = 0
   built.value = false
-  statusLine.value = 'Press “Build & Download” to fetch the signed Android package.'
+  statusLine.value = 'Press “Build & Download” to resolve the signed Android package.'
 }
 
 function copyUrl() {
-  const target = source.value === 'remote' ? `${location.origin}${APK_URL}` : blobUrl.value
+  const target = source.value === 'remote' ? remoteUrl.value : blobUrl.value
   navigator.clipboard?.writeText(target).then(
     () => props.core.toast('Download URL copied.', 'ok', 1800),
     () => props.core.toast('Clipboard blocked by the browser.', 'warn', 2200)
@@ -450,7 +505,11 @@ function copyUrl() {
 }
 
 const steps = computed(() => [
-  { id: 'probe', label: 'Probe prebuilt release', done: phase.value !== 'idle' && phase.value !== 'probing' },
+  {
+    id: 'probe',
+    label: remoteOrigin === 'release' ? 'Resolved the signed GitHub release' : 'Probe prebuilt release',
+    done: phase.value !== 'idle' && phase.value !== 'probing',
+  },
   { id: 'manifest', label: 'Capacitor manifest set', done: ['building', 'ready'].includes(phase.value) && progress.value > 40 },
   { id: 'assets', label: 'World seed + shader bundle', done: ['building', 'ready'].includes(phase.value) && progress.value > 65 },
   { id: 'zip', label: 'Stored PKZIP container', done: built.value },
@@ -508,7 +567,17 @@ onBeforeUnmount(() => {
             <div><span>Size</span><strong>{{ sizeLabel }}</strong></div>
             <div>
               <span>Source</span>
-              <strong>{{ source === 'remote' ? (remoteKind === 'preview' ? 'CDN preview bundle' : 'CDN signed release') : source === 'memzip' ? 'in-memory PKZIP' : '—' }}</strong>
+              <strong>{{
+                source === 'remote'
+                  ? remoteOrigin === 'release'
+                    ? 'Signed GitHub release'
+                    : remoteKind === 'preview'
+                      ? 'Preview bundle (this deployment)'
+                      : 'Signed build (this deployment)'
+                  : source === 'memzip'
+                    ? 'in-memory PKZIP'
+                    : '—'
+              }}</strong>
             </div>
             <div class="apk__hash"><span>SHA-256</span><strong>{{ sha256 || 'computed on build' }}</strong></div>
           </div>
@@ -524,8 +593,15 @@ onBeforeUnmount(() => {
           <p v-if="remoteKind === 'preview'" class="apk__notice">
             ⚠️ This deployment serves the <b>preview bundle</b> — a valid archive carrying the compiled web app,
             the Gradle skeleton and both native plugins, but <b>not</b> a signed, sideloadable package. The signed
-            APK is produced by <code>.github/workflows/build-and-bundle-apk.yml</code> and replaces this file at
-            the same URL.
+            APK is built by <code>.github/workflows/build-and-bundle-apk.yml</code> and published to the
+            <b>overland-v1.0.0</b> release; when <code>download-manifest.json</code> reports it, this button links
+            straight to that asset instead.
+          </p>
+
+          <p v-if="remoteKind === 'signed' && remoteOrigin === 'release'" class="apk__notice apk__notice--ok">
+            ✅ <b>Signed release.</b> This is the Gradle <code>assembleRelease</code> build, uploaded by CI to the
+            <code>overland-v1.0.0</code> GitHub release. The SHA-256 below is the same digest the release's
+            <code>.sha256</code> sidecar carries, so it can be checked independently of this page.
           </p>
 
           <p class="apk__legal">
@@ -652,6 +728,11 @@ onBeforeUnmount(() => {
   font-size: 10px;
   line-height: 1.55;
   color: var(--text-mid);
+}
+
+.apk__notice--ok {
+  border-color: rgba(52, 211, 153, 0.4);
+  background: rgba(52, 211, 153, 0.08);
 }
 
 .apk__notice code {

@@ -251,3 +251,55 @@ jobs:
           prerelease: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Sync the deployment manifest to the release
+        # The release asset is the download; the *deployed* PWA has to know about
+        # it. Without this step the build job packages a 4 MB signed APK, uploads
+        # it, and the repository keeps the 617 kB preview bundle that `verify`
+        # committed minutes earlier — so the served manifest said
+        # `installable: false` for a release that was live and signed.
+        run: |
+          set -euo pipefail
+          MANIFEST=downloads/download-manifest.json
+          SRC=$(node -p "require('./$MANIFEST').source")
+          SHA=$(node -p "require('./$MANIFEST').sha256")
+          BYTES=$(node -p "require('./$MANIFEST').bytes")
+          echo "release manifest: source=$SRC sha=$SHA bytes=$BYTES"
+          if [ "$SRC" != "gradle" ]; then
+            echo "::warning::no Gradle output in this run — the served download stays a preview bundle"
+            exit 0
+          fi
+          TAG=overland-v1.0.0
+          BASE="https://github.com/${{ github.repository }}/releases/download/$TAG"
+          node - <<EOF
+          const fs = require('fs')
+          const file = '$MANIFEST'
+          const m = JSON.parse(fs.readFileSync(file, 'utf8'))
+          m.mirror = '$BASE/' + m.file
+          m.mirrorSha256 = '$BASE/' + m.file + '.sha256'
+          m.release = 'https://github.com/${{ github.repository }}/releases/tag/$TAG'
+          m.generatedAt = new Date().toISOString()
+          fs.writeFileSync(file, JSON.stringify(m, null, 2) + '\n')
+          EOF
+          mkdir -p public/downloads
+          # The signed APK is 4 MB. It belongs on the release, not in git: the
+          # deployment links to it, and `download-manifest.json` is the contract.
+          rm -f public/downloads/*.apk public/downloads/*.sha256
+          cp "$MANIFEST" public/downloads/download-manifest.json
+          cat public/downloads/download-manifest.json
+
+      - name: Commit the synced manifest
+        run: |
+          set -euo pipefail
+          git config user.name 'arena-agent'
+          git config user.email 'agent@arena.ai'
+          git add public/downloads/download-manifest.json
+          # Wide-glob `git rm --cached` does not expand if the paths are already
+          # gone, and `set -e` would abort the job. Deindex by pathspec instead.
+          git rm -q --cached -r --ignore-unmatch 'public/downloads/*.apk' 'public/downloads/*.sha256' 2>/dev/null || true
+          if git diff --cached --quiet; then
+            echo "manifest already current"
+          else
+            git commit -m "release: point the download manifest at ${{ github.ref_name }} artifacts" --no-verify
+            git push
+          fi

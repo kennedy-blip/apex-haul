@@ -397,23 +397,48 @@ group('Artifacts')
 
 const downloadDir = path.join(ROOT, 'public', 'downloads')
 
-await test('the APK artifact and its SHA-256 sidecar agree', async () => {
-  const files = (await fs.readdir(downloadDir)).filter((f) => f.endsWith('.apk'))
-  assert(files.length === 1, `expected exactly one APK, found ${files.join(', ')}`)
-  const apkPath = path.join(downloadDir, files[0])
-  const digest = createHash('sha256').update(await fs.readFile(apkPath)).digest('hex')
-  const sidecar = (await read(`${apkPath}.sha256`)).trim().split(/\s+/)[0]
-  eq(digest, sidecar, 'sha256 sidecar mismatch')
-  const manifest = JSON.parse(await read(path.join(downloadDir, 'download-manifest.json')))
-  eq(manifest.sha256, digest, 'download-manifest sha256')
-  eq(manifest.file, files[0], 'download-manifest file name')
-  const stat = await fs.stat(apkPath)
-  eq(manifest.bytes, stat.size, 'download-manifest byte count')
-  assert(typeof manifest.installable === 'boolean', 'manifest must declare installability')
+const downloadManifest = JSON.parse(await read(path.join(downloadDir, 'download-manifest.json')))
+
+await test('the download manifest describes a real, reachable artifact', async () => {
+  eq(downloadManifest.schema, 'apex-haul.download/1', 'manifest schema')
+  eq(downloadManifest.buildId, '1.0.0-build.36', 'manifest build id')
+  assert(typeof downloadManifest.installable === 'boolean', 'manifest must declare installability')
+  assert(/^[0-9a-f]{64}$/.test(downloadManifest.sha256), 'manifest needs a real sha256')
+  assert(downloadManifest.bytes > 100_000, `manifest byte count looks wrong: ${downloadManifest.bytes}`)
+
+  const apkFiles = (await fs.readdir(downloadDir)).filter((f) => f.endsWith('.apk'))
+  if (apkFiles.length > 0) {
+    // Local artifact (preview bundle, or a signed build copied in by hand): the
+    // file, its sidecar and the manifest must all agree.
+    assert(apkFiles.length === 1, `expected at most one local APK, found ${apkFiles.join(', ')}`)
+    const apkPath = path.join(downloadDir, apkFiles[0])
+    const digest = createHash('sha256').update(await fs.readFile(apkPath)).digest('hex')
+    const sidecar = (await read(`${apkPath}.sha256`)).trim().split(/\s+/)[0]
+    eq(digest, sidecar, 'sha256 sidecar mismatch')
+    eq(downloadManifest.sha256, digest, 'download-manifest sha256')
+    eq(downloadManifest.file, apkFiles[0], 'download-manifest file name')
+    eq(downloadManifest.bytes, (await fs.stat(apkPath)).size, 'download-manifest byte count')
+  } else {
+    // Release-backed: the signed APK lives on the GitHub release (4 MB does not
+    // belong in git), so the manifest must carry a mirror the button can follow.
+    assert(downloadManifest.installable, 'no local APK and the manifest is not installable — the button would download nothing')
+    assert(
+      /^https:\/\/github\.com\/[^/]+\/[^/]+\/releases\/download\/[^/]+\/apex-haul-overland-v[\d.]+\.apk$/.test(downloadManifest.mirror ?? ''),
+      `release mirror is not an asset URL: ${downloadManifest.mirror}`,
+    )
+    assert(downloadManifest.mirror.endsWith(`/${downloadManifest.file}`), 'mirror filename does not match the manifest')
+    assert(/\/releases\/tag\/overland-v/.test(downloadManifest.release ?? ''), 'the manifest should name its release')
+    assert(downloadManifest.signed === true, 'a release-backed manifest must say it is a signed build')
+  }
 })
 
-await test('the APK is a well-formed ZIP container', async () => {
+await test('the APK (when served locally) is a well-formed ZIP container', async () => {
   const files = (await fs.readdir(downloadDir)).filter((f) => f.endsWith('.apk'))
+  if (files.length === 0) {
+    // Release-backed build: nothing to inspect on disk, and this test is about
+    // the local-serve path only.
+    return
+  }
   const buf = await fs.readFile(path.join(downloadDir, files[0]))
   eq(buf.readUInt32LE(0), 0x04034b50, 'missing local file header signature')
   // End-of-central-directory must sit at the tail.
