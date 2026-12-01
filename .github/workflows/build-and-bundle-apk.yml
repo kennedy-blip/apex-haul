@@ -32,13 +32,16 @@ on:
         type: boolean
         default: false
 
-concurrency:
-  group: apk-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   contents: write
   packages: read
+
+# The release assets and the committed manifest must not race: two runs that both
+# push would rewrite the same tag with different binaries.
+concurrency:
+  group: apk-release-${{ github.ref }}
+  cancel-in-progress: false
+
 
 env:
   # jsdom@31 requires node ^22.22.2; pinning 20 made `npm ci` produce a tree
@@ -207,6 +210,13 @@ jobs:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.release)
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ github.ref_name }}
+          # The stock workflow token cannot push; this job appends the release
+          # digest to the repo so the deployed manifest and the asset agree.
+          token: ${{ secrets.GITHUB_TOKEN }}
+
       - uses: actions/download-artifact@v4
         with:
           name: apex-haul-overland-apk
@@ -288,6 +298,16 @@ jobs:
           cp "$MANIFEST" public/downloads/download-manifest.json
           cat public/downloads/download-manifest.json
 
+      - name: Replace the release copy of the manifest
+        # `softprops/action-gh-release` uploaded the manifest the build produced,
+        # i.e. the one without the mirror URL. Re-upload the synced copy so the
+        # release asset, the repo and the deployment all describe one artifact.
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release upload overland-v1.0.0 downloads/download-manifest.json --clobber             || gh release upload overland-v1.0.0 public/downloads/download-manifest.json --clobber
+
       - name: Commit the synced manifest
         run: |
           set -euo pipefail
@@ -300,6 +320,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "manifest already current"
           else
-            git commit -m "release: point the download manifest at ${{ github.ref_name }} artifacts" --no-verify
+            git commit -m "release: point the download manifest at the ${{ github.ref_name }} release assets [skip ci]" --no-verify
             git push
           fi
