@@ -733,6 +733,17 @@ await test('index.html is wired to the module entry and the boot splash', async 
   assert(/gooey|metaball/.test(html), 'SVG filter defs missing')
 })
 
+await test('Home Beacon client is installed with the requested project configuration', async () => {
+  const tag = '<script defer src="https://home-beacon.vercel.app/home-beacon.js?v=2.2.0" data-project-id="200643f9-e4c1-49d3-a4cf-ef72a67e782f" data-supabase-url="https://suaukmetnxjciwmejofj.supabase.co" data-publishable-key="sb_publishable_nHxMdQ3LWqSOVOjxZHDWhQ_T8f0uZO-"></script>'
+  const html = await read(path.join(ROOT, 'index.html'))
+  assert(html.includes(tag), 'Home Beacon script or project configuration differs from the requested tag')
+
+  const builtIndex = path.join(ROOT, 'dist', 'index.html')
+  if (await exists(builtIndex)) {
+    assert((await read(builtIndex)).includes(tag), 'production build dropped or changed the Home Beacon script')
+  }
+})
+
 await test('vite.config.js keeps the COOP/COEP headers for SharedArrayBuffer', async () => {
   const cfg = await read(path.join(ROOT, 'vite.config.js'))
   assert(/Cross-Origin-Opener-Policy/.test(cfg), 'COOP missing')
